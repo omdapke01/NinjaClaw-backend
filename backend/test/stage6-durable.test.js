@@ -22,7 +22,7 @@ async function startS3Fixture() {
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://127.0.0.1");
     const key = decodeURIComponent(url.pathname);
-    if (request.method === "PUT" && (url.searchParams.has("versioning") || key.split("/").length === 2)) {
+    if (request.method === "PUT" && (url.searchParams.has("versioning") || key.split("/").filter(Boolean).length === 1)) {
       for await (const _chunk of request) { /* consume bucket configuration */ }
       return response.end();
     }
