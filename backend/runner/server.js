@@ -16,7 +16,7 @@ function validScope(scope) {
   );
 }
 
-export function createRunnerApp({ token, scheduler }) {
+export function createRunnerApp({ token, scheduler, durable }) {
   if (typeof token !== "string" || token.length < 32) throw new Error("RUNNER_SERVICE_TOKEN must contain at least 32 characters.");
   const expected = tokenDigest(token);
   const app = express();
@@ -35,23 +35,28 @@ export function createRunnerApp({ token, scheduler }) {
   app.use(express.json({ limit: maxSnapshotBytes + 8192, inflate: false }));
 
   app.get("/health", (_request, response) => response.json({ ok: true }));
-  app.get("/metrics", (_request, response) => response.json({
+  app.get("/metrics", async (_request, response) => response.json(durable ? await durable.statistics() : {
     ...scheduler.metrics, running: scheduler.active, queued: scheduler.waiting.length
   }));
 
-  app.post("/v1/runs", (request, response) => {
+  app.post("/v1/runs", async (request, response) => {
     const { scope, snapshot } = request.body ?? {};
     if (!validScope(scope) || !snapshot || !validateSnapshot(snapshot)) {
       throw new RunError(400, "A valid workspace scope and saved program snapshot are required.");
     }
-    response.status(202).json(scheduler.add(scope, snapshot));
+    response.status(202).json(durable ? await durable.submit(scope, snapshot) : scheduler.add(scope, snapshot));
   });
 
-  app.post("/v1/runs/:id/:action", (request, response) => {
+  app.post("/v1/runs/:id/:action", async (request, response) => {
     const { action, id } = request.params;
     if (!["status", "input", "cancel"].includes(action)) throw new RunError(404, "Run operation not found.");
     const { scope, cursor, input } = request.body ?? {};
     if (!validScope(scope)) throw new RunError(400, "A valid workspace scope is required.");
+    if (durable) {
+      if (action === "input") return response.json(await durable.input(id, scope, input, cursor));
+      if (action === "cancel") return response.json(await durable.stop(id, scope, cursor));
+      return response.json(await durable.read(id, scope, cursor));
+    }
     const job = scheduler.find(id, scope);
     if (action === "input") scheduler.input(job, input);
     if (action === "cancel") scheduler.halt(job, "stopped", "Execution stopped.");
@@ -69,14 +74,28 @@ export function createRunnerApp({ token, scheduler }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const scheduler = new RunScheduler(dockerRunner(process.env.RUNNER_IMAGE, process.env.RUNNER_TOOLCHAIN_IMAGE));
+  const execute = dockerRunner(process.env.RUNNER_IMAGE, process.env.RUNNER_TOOLCHAIN_IMAGE);
+  let durable;
+  if (process.env.RUNNER_REDIS_URL || process.env.RUNNER_SNAPSHOT_BUCKET) {
+    if (!process.env.RUNNER_REDIS_URL || !process.env.RUNNER_SNAPSHOT_BUCKET) {
+      throw new Error("Durable runs require both RUNNER_REDIS_URL and RUNNER_SNAPSHOT_BUCKET.");
+    }
+    const [{ DurableRuns }, { SnapshotStore }] = await Promise.all([import("./durable.js"), import("./snapshotStore.js")]);
+    const store = new SnapshotStore({ bucket: process.env.RUNNER_SNAPSHOT_BUCKET, endpoint: process.env.RUNNER_S3_ENDPOINT });
+    durable = new DurableRuns({ redisUrl: process.env.RUNNER_REDIS_URL, store, execute,
+      workerEnabled: process.env.RUNNER_WORKER_ENABLED !== "false" });
+    await durable.start();
+  }
+  const scheduler = durable ? undefined : new RunScheduler(execute);
   const host = process.env.RUNNER_HOST || "127.0.0.1";
   const port = Number(process.env.RUNNER_PORT || 4100);
-  const app = createRunnerApp({ token: process.env.RUNNER_SERVICE_TOKEN, scheduler });
+  const app = createRunnerApp({ token: process.env.RUNNER_SERVICE_TOKEN, scheduler, durable });
   const server = app.listen(port, host, () => console.log(`Sandbox runner listening on ${host}:${port}`));
   const shutdown = () => {
-    scheduler.shutdown();
-    server.close();
+    scheduler?.shutdown();
+    server.close(() => {
+      if (durable) void durable.shutdown().catch(() => { process.exitCode = 1; });
+    });
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);

@@ -81,7 +81,13 @@ Set the same random `RUNNER_SERVICE_TOKEN` of at least 32 characters on the API 
 
 Each run has no external network access and uses an ephemeral workspace with limits on CPU, memory, processes, disk, output, and time. It receives saved source within the snapshot limit and excludes known secret files. Images do not install project dependencies. C++ builds the selected source file. Java uses the class named by the selected source file. The runner uses MongoDB snapshot reads, which require a replica set.
 
-Authenticated runner `/metrics` reports queue and startup time totals, completions, failures, cancellations, and timeouts. Queued jobs and recent results are currently held by one runner instance and expire. Durable queues, persisted snapshots, and hybrid retrieval remain separate scaling milestones.
+Authenticated runner `/metrics` reports queue and startup time totals, completions, failures, cancellations, and timeouts.
 
-Run `npm test --workspace backend` and `npm run typecheck --workspace frontend` for local checks. CI exercises the Docker runner, Docker verifier, and MongoDB replica-set integration.
+### Run across multiple runner instances
+
+Set both `RUNNER_REDIS_URL` and `RUNNER_SNAPSHOT_BUCKET` on the runner services to enable the BullMQ queue. Use the same Redis database across runners and enable Redis persistence. Use a private, version-enabled S3 bucket and the runner's AWS role or standard AWS credential configuration. For an S3-compatible provider, also set `RUNNER_S3_ENDPOINT`. Configure expiry for objects and noncurrent versions under `ninjaclaw-runs/`. Workers verify the snapshot digest and read the submitted object version on retry.
+
+At least one instance needs both Docker images and a worker. Set `RUNNER_WORKER_ENABLED=false` on HTTP-only instances. Recent output and status live in Redis, so any runner API instance can serve polling and cancellation. Without Redis and S3 configured together, use the single-instance local mode with ephemeral jobs. Hybrid retrieval is a separate milestone.
+
+Run `npm test --workspace backend` and `npm run typecheck --workspace frontend` for local checks. CI exercises the Docker runner, Docker verifier, MongoDB replica set, and recovery through Redis and versioned object storage.
 

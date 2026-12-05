@@ -25,7 +25,7 @@ export function createRunnerClient({ baseUrl, token }) {
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify(body),
           redirect: "error",
-          signal: AbortSignal.timeout(5000)
+          signal: AbortSignal.timeout(path === "/v1/runs" ? 12000 : 5000)
         });
         result = await response.json();
       } catch {
