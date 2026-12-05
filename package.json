@@ -11,7 +11,8 @@
     "dev:frontend": "npm.cmd run dev --workspace frontend",
     "dev:backend": "npm.cmd run dev --workspace backend",
     "start": "npm.cmd run start --workspace backend",
-    "runner": "node backend/runner/server.js"
+    "runner": "node backend/runner/server.js",
+    "benchmark:retrieval": "node backend/intelligence/retrievalBenchmark.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

@@ -87,7 +87,13 @@ Authenticated runner `/metrics` reports queue and startup time totals, completio
 
 Set both `RUNNER_REDIS_URL` and `RUNNER_SNAPSHOT_BUCKET` on the runner services to enable the BullMQ queue. Use the same Redis database across runners and enable Redis persistence. Use a private, version-enabled S3 bucket and the runner's AWS role or standard AWS credential configuration. For an S3-compatible provider, also set `RUNNER_S3_ENDPOINT`. Configure expiry for objects and noncurrent versions under `ninjaclaw-runs/`. Workers verify the snapshot digest and read the submitted object version on retry.
 
-At least one instance needs both Docker images and a worker. Set `RUNNER_WORKER_ENABLED=false` on HTTP-only instances. Recent output and status live in Redis, so any runner API instance can serve polling and cancellation. Without Redis and S3 configured together, use the single-instance local mode with ephemeral jobs. Hybrid retrieval is a separate milestone.
+At least one instance needs a Docker worker and the images for the languages you enable. Set `RUNNER_WORKER_ENABLED=false` on HTTP-only instances. Recent output and status live in Redis, so any runner API instance can serve polling and cancellation. Leave both Redis and S3 settings unset for single-instance local mode with ephemeral jobs.
+
+### Measure retrieval before adding vector storage
+
+Run `npm run benchmark:retrieval` after installing dependencies. It compares BM25 lexical ranking, lexical ranking with two-hop dependency expansion, dense-vector ranking, and rank fusion on nine labeled queries over NinjaClaw, Express, and BullMQ source. The default vector baseline learns term co-occurrence offline. The benchmark prints Recall@3 and MRR@3 without sending source to an external service. To compare model embeddings, run `npm run benchmark:retrieval -- embeddings.json` with a manifest keyed by corpus name, then by `files` and `queries`. Use the benchmark's relative file paths and exact query strings as keys and numeric vectors as values.
+
+The offline run improved NinjaClaw Recall@3 from 50% with lexical search to 67% with lexical plus graph. Adding the vector baseline produced the same 67% and reduced recall on the Express sample. This small benchmark supports keeping the existing retrieval stack while collecting a larger evaluation set with model embeddings. It does not enable vector storage or change the production prompt pipeline.
 
 Run `npm test --workspace backend` and `npm run typecheck --workspace frontend` for local checks. CI exercises the Docker runner, Docker verifier, MongoDB replica set, and recovery through Redis and versioned object storage.
 

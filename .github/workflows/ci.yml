@@ -13,6 +13,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck --workspace frontend
       - run: npm run build --workspace frontend
+      - run: npm run benchmark:retrieval
       - run: docker build -t ninjaclaw-verifier:ci backend/verifier
       - run: docker build -t ninjaclaw-runner:ci backend/runner/image
       - run: docker build --target toolchains -t ninjaclaw-runner-toolchains:ci backend/runner/image
@@ -33,7 +34,8 @@ jobs:
         shell: bash
         run: |
           docker run -d --name ninjaclaw-ci-redis -p 127.0.0.1:6379:6379 redis:7-alpine redis-server --appendonly yes
-          docker run -d --name ninjaclaw-ci-s3 -p 127.0.0.1:9000:9000 +            -e MINIO_ROOT_USER=runner-test-access -e MINIO_ROOT_PASSWORD=runner-test-secret +            quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+          s3_env=(-e MINIO_ROOT_USER=runner-test-access -e MINIO_ROOT_PASSWORD=runner-test-secret)
+          docker run -d --name ninjaclaw-ci-s3 -p 127.0.0.1:9000:9000 "${s3_env[@]}" quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
           for attempt in {1..30}; do
             if docker exec ninjaclaw-ci-redis redis-cli ping | grep -qx PONG &&
                 curl -fsS http://127.0.0.1:9000/minio/health/ready >/dev/null; then exit 0; fi
