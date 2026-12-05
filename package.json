@@ -10,7 +10,8 @@
     "dev": "concurrently \"npm.cmd run dev:backend\" \"npm.cmd run dev:frontend\"",
     "dev:frontend": "npm.cmd run dev --workspace frontend",
     "dev:backend": "npm.cmd run dev --workspace backend",
-    "start": "npm.cmd run start --workspace backend"
+    "start": "npm.cmd run start --workspace backend",
+    "runner": "node backend/runner/server.js"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

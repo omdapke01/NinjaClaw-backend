@@ -9,7 +9,6 @@ import { createServer } from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
 import { Server } from "socket.io";
 import { MongoClient } from "mongodb";
 import { v4 as uuid } from "uuid";
@@ -22,6 +21,8 @@ import { contextOrchestrator } from "./intelligence/contextOrchestrator.js";
 import { scrubSecrets } from "./intelligence/secretScrubber.js";
 import { vaultMasterKey } from "./security/keyVault.js";
 import { WorkspaceError, WorkspaceService, workspaceRoles } from "./security/workspaces.js";
+import { createRunnerClient } from "./runner/client.js";
+import { sandboxRuntime, isRunPath, maxSnapshotBytes, maxSnapshotFiles, runSnapshotId } from "./runner/snapshot.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,8 +37,7 @@ const dataDir = path.join(__dirname, "data");
 const usersFile = path.join(dataDir, "users.json");
 const projectsFile = path.join(dataDir, "projects.json");
 const legacyProjectFilesDir = path.join(dataDir, "projects");
-const tempRootDir = path.join(path.resolve(__dirname, ".."), "runner-workspaces");
-const runSessions = new Map();
+const runner = createRunnerClient({ baseUrl: process.env.RUNNER_SERVICE_URL, token: process.env.RUNNER_SERVICE_TOKEN });
 
 const mongoClient = new MongoClient(MONGODB_URI);
 let usersCollection;
@@ -99,14 +99,7 @@ async function projectAccess(request, response, next) {
     return response.status(403).json({ message: "Your workspace role does not allow this action." });
   }
   request.workspaceId = project.ownerId;
-  next();
-}
-
-async function localRunnerOnly(request, response, next) {
-  if (production || request.workspaceId !== request.user.sub ||
-      await workspaceService.members.findOne({ workspaceId: request.workspaceId })) {
-    return response.status(403).json({ message: "Host execution is available only in your own local workspace." });
-  }
+  request.projectRole = role;
   next();
 }
 
@@ -118,7 +111,9 @@ function normalizeRelativePath(relativePath = "") {
 function inferRuntime(filePath) {
   const extension = path.extname(filePath).toLowerCase();
   switch (extension) {
-    case ".js": return "javascript";
+    case ".js":
+    case ".mjs":
+    case ".cjs": return "javascript";
     case ".py": return "python";
     case ".java": return "java";
     case ".cpp":
@@ -398,198 +393,6 @@ async function deleteEntry(projectId, ownerId, targetPath, type) {
   return true;
 }
 
-async function materializeProjectWorkspace(projectId, ownerId) {
-  const workspaceRoot = path.join(tempRootDir, projectId, uuid());
-  await fs.mkdir(workspaceRoot, { recursive: true });
-  const projectFiles = await filesCollection.find({ projectId, ownerId }, { projection: { _id: 0, path: 1, content: 1 } }).toArray();
-
-  for (const file of projectFiles) {
-    const relativePath = normalizeRelativePath(file.path);
-    const absolutePath = path.join(workspaceRoot, relativePath);
-    await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await fs.writeFile(absolutePath, file.content ?? "", "utf8");
-  }
-
-  return workspaceRoot;
-}
-
-async function cleanupWorkspace(workspaceRoot) {
-  if (!workspaceRoot) return;
-  await fs.rm(workspaceRoot, { recursive: true, force: true }).catch(() => {});
-}
-
-function consumeSessionOutput(session) {
-  const output = session.outputChunks.join("");
-  session.outputChunks = [];
-  return output;
-}
-
-function getRunSession(sessionId, projectId) {
-  const session = runSessions.get(sessionId);
-  if (!session || session.projectId !== projectId) return null;
-  return session;
-}
-
-function destroyRunSession(sessionId) {
-  runSessions.delete(sessionId);
-}
-
-function createRunSession(projectId, runtime, child, workspaceRoot) {
-  const sessionId = uuid();
-  const session = { id: sessionId, projectId, runtime, child, workspaceRoot, outputChunks: [], status: "running", code: null, createdAt: Date.now() };
-
-  child.stdout.on("data", (chunk) => session.outputChunks.push(chunk.toString()));
-  child.stderr.on("data", (chunk) => session.outputChunks.push(chunk.toString()));
-  child.on("error", (error) => {
-    session.outputChunks.push(`${error.message}\n`);
-    session.status = "error";
-  });
-  child.on("close", async (code) => {
-    session.status = session.status === "stopped" ? "stopped" : "exited";
-    session.code = code ?? 0;
-    await cleanupWorkspace(workspaceRoot);
-  });
-
-  runSessions.set(sessionId, session);
-  return session;
-}
-
-function executeCommand(command, args, options = {}) {
-  return new Promise((resolve) => {
-    let child;
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-
-    try {
-      child = spawn(command, args, { cwd: options.cwd, shell: false, windowsHide: true });
-    } catch (error) {
-      resolve({
-        ok: false,
-        code: -1,
-        stdout: "",
-        stderr: `${error?.message || "Unable to start process"}${process.platform === "win32" ? "\nWindows blocked backend process execution (spawn EPERM). Check antivirus / Controlled Folder Access / execution policy." : ""}`.trim()
-      });
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        child.kill();
-        resolve({ ok: false, code: -1, stdout, stderr: `${stderr}\nProcess timed out after ${options.timeoutMs || 12000}ms`.trim() });
-      }
-    }, options.timeoutMs || 12000);
-
-    child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
-    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        resolve({ ok: false, code: -1, stdout, stderr: `${stderr}\n${error.message}`.trim() });
-      }
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        resolve({ ok: code === 0, code: code ?? 0, stdout, stderr });
-      }
-    });
-  });
-}
-async function runCommandInWorkspace(workspaceRoot, relativePath) {
-  const normalized = normalizeRelativePath(relativePath);
-  const filePath = path.join(workspaceRoot, normalized);
-  const runtime = inferRuntime(normalized);
-  const cwd = path.dirname(filePath);
-
-  if (runtime === "javascript") return { runtime, ...(await executeCommand("node", [filePath], { cwd })) };
-  if (runtime === "python") return { runtime, ...(await executeCommand("python", [filePath], { cwd })) };
-
-  if (runtime === "java") {
-    const compile = await executeCommand("javac", [filePath], { cwd });
-    if (!compile.ok) return { runtime, ...compile };
-    const className = path.basename(filePath, ".java");
-    return { runtime, ...(await executeCommand("java", ["-cp", cwd, className], { cwd })) };
-  }
-
-  if (runtime === "cpp") {
-    const outputName = `${path.basename(filePath, path.extname(filePath))}.exe`;
-    const outputPath = path.join(cwd, outputName);
-    const compile = await executeCommand("g++", [filePath, "-o", outputPath], { cwd });
-    if (!compile.ok) return { runtime, ...compile };
-    return { runtime, ...(await executeCommand(outputPath, [], { cwd })) };
-  }
-
-  return { runtime, ok: false, code: -1, stdout: "", stderr: `Unsupported file type for execution: ${normalized}` };
-}
-
-async function runProjectFile(projectId, ownerId, relativePath) {
-  const workspaceRoot = await materializeProjectWorkspace(projectId, ownerId);
-  try {
-    return await runCommandInWorkspace(workspaceRoot, relativePath);
-  } finally {
-    await cleanupWorkspace(workspaceRoot);
-  }
-}
-
-async function spawnInteractiveProcess(projectId, runtime, command, args, cwd, workspaceRoot) {
-  let child;
-  try {
-    child = spawn(command, args, { cwd, shell: false, windowsHide: true });
-  } catch (error) {
-    await cleanupWorkspace(workspaceRoot);
-    return {
-      ok: false,
-      sessionId: null,
-      code: -1,
-      runtime,
-      output: `${error?.message || "Unable to start process"}${process.platform === "win32" ? "\nWindows blocked backend process execution (spawn EPERM). Check antivirus / Controlled Folder Access / execution policy." : ""}`.trim(),
-      status: "error"
-    };
-  }
-  const session = createRunSession(projectId, runtime, child, workspaceRoot);
-  await new Promise((resolve) => setTimeout(resolve, 350));
-  return { ok: true, sessionId: session.id, code: session.code, runtime, output: consumeSessionOutput(session).trim(), status: session.status };
-}
-
-async function startInteractiveRun(projectId, ownerId, relativePath) {
-  const workspaceRoot = await materializeProjectWorkspace(projectId, ownerId);
-  const normalized = normalizeRelativePath(relativePath);
-  const filePath = path.join(workspaceRoot, normalized);
-  const runtime = inferRuntime(normalized);
-  const cwd = path.dirname(filePath);
-
-  if (runtime === "javascript") return spawnInteractiveProcess(projectId, runtime, "node", [filePath], cwd, workspaceRoot);
-  if (runtime === "python") return spawnInteractiveProcess(projectId, runtime, "python", [filePath], cwd, workspaceRoot);
-
-  if (runtime === "java") {
-    const compile = await executeCommand("javac", [filePath], { cwd });
-    if (!compile.ok) {
-      await cleanupWorkspace(workspaceRoot);
-      return { ok: false, code: compile.code, output: [compile.stdout, compile.stderr].filter(Boolean).join("\n").trim() };
-    }
-    const className = path.basename(filePath, ".java");
-    return spawnInteractiveProcess(projectId, runtime, "java", ["-cp", cwd, className], cwd, workspaceRoot);
-  }
-
-  if (runtime === "cpp") {
-    const outputName = `${path.basename(filePath, path.extname(filePath))}.exe`;
-    const outputPath = path.join(cwd, outputName);
-    const compile = await executeCommand("g++", [filePath, "-o", outputPath], { cwd });
-    if (!compile.ok) {
-      await cleanupWorkspace(workspaceRoot);
-      return { ok: false, code: compile.code, output: [compile.stdout, compile.stderr].filter(Boolean).join("\n").trim() };
-    }
-    return spawnInteractiveProcess(projectId, runtime, outputPath, [], cwd, workspaceRoot);
-  }
-
-  await cleanupWorkspace(workspaceRoot);
-  return { ok: false, code: -1, output: `Unsupported file type for execution: ${normalized}` };
-}
-
 async function listProjectEntries(projectId, relativePath = "") {
   const normalizedBase = normalizeRelativePath(relativePath);
   const basePrefix = normalizedBase ? `${normalizedBase}/` : "";
@@ -665,12 +468,6 @@ async function runTerminalCommand(projectId, ownerId, projectName, commandLine) 
     const fileDoc = await getFileDoc(projectId, ownerId, relativeTarget);
     if (!fileDoc) return { ok: false, output: `File not found: ${normalizeRelativePath(relativeTarget)}`, filesChanged: false };
     return { ok: true, output: fileDoc.content || "(empty file)", filesChanged: false };
-  }
-  if (command === "run") {
-    const relativeTarget = args[0];
-    if (!relativeTarget) return { ok: false, output: "Usage: run <file>", filesChanged: false };
-    const result = await runProjectFile(projectId, ownerId, relativeTarget);
-    return { ok: result.ok, output: [result.stdout, result.stderr].filter(Boolean).join("\n").trim() || `(exit code ${result.code})`, filesChanged: false };
   }
   if (command === "help") {
     return { ok: true, output: ["pwd", "ls [folder]", "mkdir <folder>", "code <file>", "touch <file>", "cat <file>", "run <file>"].join("\n"), filesChanged: false };
@@ -1110,95 +907,132 @@ app.put("/api/projects/:projectId/files", authMiddleware, projectAccess, async (
   const fileDoc = await getFileDoc(request.params.projectId, request.workspaceId, normalizedPath);
   if (!fileDoc) return response.status(404).json({ message: "File not found" });
 
-  await filesCollection.updateOne(
-    { projectId: request.params.projectId, ownerId: request.workspaceId, path: normalizedPath },
-    { $set: { content: content ?? "", language: inferRuntime(normalizedPath), updatedAt: new Date().toISOString(), revisionId: uuid() } }
+  const changes = { content: content ?? "", language: inferRuntime(normalizedPath),
+    updatedAt: new Date().toISOString(), revisionId: uuid() };
+  const { matchedCount } = await filesCollection.updateOne(
+    { projectId: request.params.projectId, ownerId: request.workspaceId, path: normalizedPath, id: fileDoc.id },
+    { $set: changes }
   );
-
+  if (!matchedCount) return response.status(409).json({ message: "The file changed. Reopen it before saving." });
   await emitProjectUpdate(request.workspaceId, `Saved ${normalizedPath}`);
   if (!normalizedPath.startsWith(".ninjaclaw/")) {
     styleService?.indexProjectStyle(request.params.projectId, request.workspaceId, false).catch(() => {});
   }
-  response.json({ ok: true });
+  response.json({ ok: true, revision: fileRevision({ ...fileDoc, ...changes }) });
 });
 
-app.post("/api/projects/:projectId/run", authMiddleware, projectAccess, localRunnerOnly, async (request, response) => {
-  const ownedProject = await getOwnedProject(request.params.projectId, request.workspaceId);
-  if (!ownedProject) return response.status(404).json({ message: "Project not found" });
+function runScope(request) {
+  return { actorId: request.user.sub, workspaceId: request.workspaceId, projectId: request.params.projectId };
+}
 
-  const relativePath = request.body.path;
-  if (!relativePath) return response.status(400).json({ message: "File path is required" });
+function sandboxSessionId(value) {
+  return typeof value === "string" && /^sandbox-[a-f0-9-]{36}$/.test(value);
+}
 
+async function submitSandboxRun(request, entry, expectedRevision) {
+  if (!runner.available) throw new WorkspaceError(503, "The isolated runner is not configured.");
+  if (!isRunPath(entry) || !sandboxRuntime(entry)) throw new WorkspaceError(400, "Choose a saved JavaScript, Python, Java, or C++ file.");
+  if (expectedRevision !== undefined && (typeof expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(expectedRevision))) {
+    throw new WorkspaceError(400, "Invalid saved file revision.");
+  }
+
+  const scope = runScope(request);
+  const files = [];
+  let bytes = 0;
+  let targetRevision;
   try {
-    const result = await startInteractiveRun(request.params.projectId, request.workspaceId, relativePath);
-    response.json({
-      ok: result.ok,
-      code: result.code ?? null,
-      output: result.output || (result.ok ? "" : "(no output)"),
-      runtime: result.runtime || inferRuntime(relativePath),
-      sessionId: result.sessionId || null,
-      status: result.status || (result.ok ? "exited" : "error"),
-      ranAt: timestamp()
+    await mongoClient.withSession({ snapshot: true }, async (session) => {
+      const cursor = filesCollection.find({ projectId: scope.projectId, ownerId: scope.workspaceId }, {
+        projection: { _id: 0, id: 1, path: 1, content: 1, revisionId: 1, updatedAt: 1 },
+        sort: { path: 1 }, session, maxTimeMS: 5000
+      });
+      try {
+        for await (const file of cursor) {
+          if (!isRunPath(file.path) || typeof file.content !== "string") continue;
+          const saved = { path: file.path, content: file.content };
+          bytes += Buffer.byteLength(JSON.stringify(saved)) + 1;
+          if (bytes > maxSnapshotBytes || files.length >= maxSnapshotFiles) {
+            throw new WorkspaceError(413, "The saved workspace is too large to run in the sandbox.");
+          }
+          files.push(saved);
+          if (file.path === entry) targetRevision = fileRevision(file);
+        }
+      } finally {
+        await cursor.close();
+      }
     });
   } catch (error) {
-    console.error(error);
-    response.status(500).json({
-      message: error instanceof Error ? error.message : "Unable to run file",
-      output: "",
-      status: "error",
-      runtime: inferRuntime(relativePath),
-      ranAt: timestamp()
-    });
+    if ([20, 72].includes(error.code)) throw new WorkspaceError(503, "Sandbox runs require MongoDB snapshot reads from a replica set.");
+    throw error;
   }
+
+  if (!targetRevision) throw new WorkspaceError(404, "Save the file before running it.");
+  if (expectedRevision && expectedRevision !== targetRevision) {
+    throw new WorkspaceError(409, "The saved file changed before the run began. Reopen the file and run it again.");
+  }
+  const snapshot = { entry, files, snapshotId: runSnapshotId(files, entry) };
+  return runner.request("/v1/runs", { scope, snapshot });
+}
+
+app.post("/api/projects/:projectId/run", authMiddleware, projectAccess, async (request, response) => {
+  const { path: relativePath, expectedRevision } = request.body ?? {};
+  if (typeof relativePath !== "string" || !relativePath) throw new WorkspaceError(400, "File path is required.");
+  const result = await submitSandboxRun(request, relativePath, expectedRevision);
+  response.status(202).json({ ...result, ranAt: timestamp() });
 });
 
-app.post("/api/projects/:projectId/terminal", authMiddleware, projectAccess, localRunnerOnly, async (request, response) => {
+app.get("/api/projects/:projectId/run/:sessionId", authMiddleware, projectAccess, async (request, response) => {
+  const { sessionId } = request.params;
+  if (!sandboxSessionId(sessionId) || request.projectRole === "viewer") throw new WorkspaceError(404, "Run session not found.");
+  const result = await runner.request(`/v1/runs/${sessionId}/status`, {
+    scope: runScope(request), cursor: Number(request.query.cursor ?? 0)
+  });
+  response.set("Cache-Control", "no-store").json(result);
+});
+app.post("/api/projects/:projectId/terminal", authMiddleware, projectAccess, async (request, response) => {
   const ownedProject = await getOwnedProject(request.params.projectId, request.workspaceId);
   if (!ownedProject) return response.status(404).json({ message: "Project not found" });
 
   const commandLine = String(request.body.command || "");
+  if (commandLine.trim() === "run") throw new WorkspaceError(400, "Usage: run <file>");
+  const requestedEntry = /^run\s+(.+)$/s.exec(commandLine.trim())?.[1];
+  if (requestedEntry) {
+    const result = await submitSandboxRun(request, requestedEntry);
+    return response.status(202).json({ ...result, openedFile: null, executedAt: timestamp() });
+  }
   const result = await runTerminalCommand(request.params.projectId, request.workspaceId, ownedProject.name, commandLine);
   if (result.filesChanged) await emitProjectUpdate(request.workspaceId, `Terminal: ${commandLine}`);
 
   response.json({ ok: result.ok, output: result.output, openedFile: result.openedFile || null, executedAt: timestamp() });
 });
 
-app.post("/api/projects/:projectId/terminal/input", authMiddleware, projectAccess, localRunnerOnly, async (request, response) => {
+app.post("/api/projects/:projectId/terminal/input", authMiddleware, projectAccess, async (request, response) => {
   const ownedProject = await getOwnedProject(request.params.projectId, request.workspaceId);
   if (!ownedProject) return response.status(404).json({ message: "Project not found" });
 
   const sessionId = String(request.body.sessionId || "");
   const input = String(request.body.input ?? "");
-  const session = getRunSession(sessionId, request.params.projectId);
-  if (!session) return response.status(404).json({ message: "Run session not found" });
-
-  if (session.status !== "running") {
-    return response.json({ ok: false, output: consumeSessionOutput(session), status: session.status, code: session.code });
+  if (sandboxSessionId(sessionId)) {
+    const result = await runner.request(`/v1/runs/${sessionId}/input`, {
+      scope: runScope(request), input, cursor: Number(request.body.cursor ?? 0)
+    });
+    return response.json(result);
   }
-
-  session.child.stdin.write(`${input}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  response.json({ ok: true, output: consumeSessionOutput(session), status: session.status, code: session.code });
+  throw new WorkspaceError(404, "Run session not found.");
 });
 
-app.post("/api/projects/:projectId/terminal/stop", authMiddleware, projectAccess, localRunnerOnly, async (request, response) => {
+app.post("/api/projects/:projectId/terminal/stop", authMiddleware, projectAccess, async (request, response) => {
   const ownedProject = await getOwnedProject(request.params.projectId, request.workspaceId);
   if (!ownedProject) return response.status(404).json({ message: "Project not found" });
 
   const sessionId = String(request.body.sessionId || "");
-  const session = getRunSession(sessionId, request.params.projectId);
-  if (!session) return response.status(404).json({ message: "Run session not found" });
-
-  if (session.status === "running") {
-    session.child.kill();
-    session.status = "stopped";
-    session.outputChunks.push("\nProcess stopped by user.\n");
+  if (sandboxSessionId(sessionId)) {
+    const result = await runner.request(`/v1/runs/${sessionId}/cancel`, {
+      scope: runScope(request), cursor: Number(request.body.cursor ?? 0)
+    });
+    return response.json(result);
   }
-
-  const output = consumeSessionOutput(session);
-  await cleanupWorkspace(session.workspaceRoot);
-  destroyRunSession(sessionId);
-  response.json({ ok: true, output, status: "stopped" });
+  throw new WorkspaceError(404, "Run session not found.");
 });
 
 app.post("/api/ai/chat", authMiddleware, projectAccess, async (request, response) => {
@@ -1448,7 +1282,6 @@ async function startServer() {
   if (production && (!process.env.JWT_SECRET || JWT_SECRET.length < 32 || JWT_SECRET === "ninjaclaw-local-secret")) {
     throw new Error("Production requires a unique JWT_SECRET with at least 32 characters.");
   }
-  await fs.mkdir(tempRootDir, { recursive: true });
   await initMongo();
   styleService = new StyleService({
     projectsCollection,

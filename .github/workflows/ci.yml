@@ -14,6 +14,8 @@ jobs:
       - run: npm run typecheck --workspace frontend
       - run: npm run build --workspace frontend
       - run: docker build -t ninjaclaw-verifier:ci backend/verifier
+      - run: docker build -t ninjaclaw-runner:ci backend/runner/image
+      - run: docker build --target toolchains -t ninjaclaw-runner-toolchains:ci backend/runner/image
       - name: Start MongoDB replica set
         shell: bash
         run: |
@@ -30,4 +32,6 @@ jobs:
       - run: npm test --workspace backend
         env:
           DIFF_VERIFIER_IMAGE: ninjaclaw-verifier:ci
+          STAGE6_RUNNER_IMAGE: ninjaclaw-runner:ci
+          STAGE6_TOOLCHAIN_IMAGE: ninjaclaw-runner-toolchains:ci
           STAGE4_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true

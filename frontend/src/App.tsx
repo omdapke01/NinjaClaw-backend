@@ -64,6 +64,8 @@ export default function App() {
   const [aiPanelWidth, setAiPanelWidth] = useState(340);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [activeRunSessionId, setActiveRunSessionId] = useState<string | null>(null);
+  const sandboxCursor = useRef(0);
+  const startingRun = useRef(false);
   const [consoleHeight, setConsoleHeight] = useState(260);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>("output");
   const [status, setStatus] = useState("Ready");
@@ -97,7 +99,7 @@ export default function App() {
   const visibleDiff = diffPreview && diffPreview.request.projectId === activeProject?.id &&
     diffPreview.request.filePath === activeFile && diffPreview.originalContent === editorValue ? diffPreview : null;
   const readOnly = activeProject?.workspaceRole === "viewer";
-  const canRun = !activeProject?.workspaceRole || activeProject.workspaceRole === "owner";
+  const canRun = !readOnly && /\.(?:js|mjs|cjs|py|java|cpp|cc|cxx)$/i.test(activeFile);
 
   const activeLanguageLabel = useMemo(() => getLanguageMeta(language).label, [language]);
 
@@ -112,6 +114,50 @@ export default function App() {
     }
     setTerminalLogs((current) => [...entries, ...current].slice(0, limit));
   }, []);
+
+  useEffect(() => {
+    if (!activeRunSessionId?.startsWith("sandbox-") || !activeProject?.id || !token) return;
+    const controller = new AbortController();
+    const sessionId = activeRunSessionId;
+    const projectId = activeProject.id;
+    let timer: number | undefined;
+    let failures = 0;
+
+    async function poll() {
+      try {
+        const result = await api.runStatus(token, projectId, sessionId, sandboxCursor.current, controller.signal);
+        if (controller.signal.aborted) return;
+        failures = 0;
+        sandboxCursor.current = result.cursor ?? sandboxCursor.current;
+        if (result.output) pushOutputLogs(result.output.split(/\r?\n/).filter(Boolean), 80);
+        if (["queued", "starting", "running", "stopping"].includes(result.status)) {
+          const labels: Record<string, string> = {
+            queued: "Run queued", starting: "Starting sandbox", running: "Sandbox running", stopping: "Stopping sandbox"
+          };
+          setStatus(labels[result.status]);
+          timer = window.setTimeout(poll, 1000);
+          return;
+        }
+        const message = result.status === "stopped" ? "Program stopped" : result.status === "timed_out" ? "Run timed out"
+          : result.status === "error" ? "Sandbox failed" : `Program exited${result.code === null ? "" : ` (${result.code})`}`;
+        pushOutputLogs([`[Run] ${message}`], 80);
+        setStatus(message);
+        setActiveRunSessionId((current) => current === sessionId ? null : current);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (++failures < 3) {
+          timer = window.setTimeout(poll, 1200);
+          return;
+        }
+        pushOutputLogs([`[Run error] ${error instanceof Error ? error.message : "Unable to check the sandbox."}`], 80);
+        setActiveRunSessionId((current) => current === sessionId ? null : current);
+        setStatus("Run status unavailable");
+      }
+    }
+
+    void poll();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [activeProject?.id, activeRunSessionId, token, pushOutputLogs]);
 
   const enterDemoMode = useCallback(() => {
     const state = loadDemoState() || createDefaultDemoState();
@@ -583,17 +629,19 @@ export default function App() {
       return;
     }
 
-    await api.saveFile(token, activeProject.id, { path: activeFile, content: editorValue });
+    const result = await api.saveFile(token, activeProject.id, { path: activeFile, content: editorValue });
     setStatus(`Saved ${activeFile}`);
     pushTerminalLogs([`[Save] ${activeFile} updated`], 24, false);
+    return result.revision;
   }
 
   async function runActiveFile() {
-    if (!canRun) return;
+    if (!canRun || activeRunSessionId || startingRun.current) return;
     if (!activeProject || !activeFile) return;
 
+    startingRun.current = true;
     try {
-      await saveFile();
+      const expectedRevision = await saveFile();
 
       if (demoMode) {
         const output = simulateCodeRun(language, editorValue, activeFile);
@@ -608,29 +656,32 @@ export default function App() {
         return;
       }
 
-      const result = await api.runFile(token, activeProject.id, { path: activeFile });
-      const outputLines = result.output
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map((line) => `[Run ${result.ranAt}] ${line}`);
-
-      const fallbackLine =
-        result.status === "running"
-          ? `[Run ${result.ranAt}] Program started and is waiting for input. Use the terminal box below.`
-          : result.ok
-            ? `[Run ${result.ranAt}] Program finished with no output.`
-            : `[Run ${result.ranAt}] Execution failed with no output.`;
-
-      setConsoleOpen(true);
-      setActiveRunSessionId(result.status === "running" ? result.sessionId : null);
-      pushOutputLogs([`[Run] ${activeFile} (${result.runtime})`, ...(outputLines.length > 0 ? outputLines : [fallbackLine])], 80);
-      setStatus(result.status === "running" ? `${activeFile} is waiting for input` : result.ok ? `Ran ${activeFile}` : `Run failed for ${activeFile}`);
+      if (currentEditor.current.projectId !== activeProject.id) return;
+      const result = await api.runFile(token, activeProject.id, { path: activeFile, expectedRevision });
+      if (currentEditor.current.projectId !== activeProject.id) {
+        if (result.sessionId?.startsWith("sandbox-")) {
+          void api.stopRunSession(token, activeProject.id, { sessionId: result.sessionId }).catch(() => {});
+        }
+        return;
+      }
+      if (result.sessionId?.startsWith("sandbox-")) {
+        sandboxCursor.current = result.cursor ?? 0;
+        setConsoleOpen(true);
+        pushOutputLogs([`[Run] ${activeFile} (isolated ${result.runtime})`, ...result.output.split(/\r?\n/).filter(Boolean)], 80);
+        setActiveRunSessionId(result.sessionId);
+        setStatus("Run submitted");
+        return;
+      }
+      throw new Error("The runner did not return a session.");
     } catch (runError) {
+      if (currentEditor.current.projectId !== activeProject.id) return;
       const message = runError instanceof Error ? runError.message : "Run failed";
       setConsoleOpen(true);
       setActiveRunSessionId(null);
       pushOutputLogs([`[Run] ${activeFile} (${language})`, `[Run error] ${message}`], 80);
       setStatus(`Run failed for ${activeFile}`);
+    } finally {
+      startingRun.current = false;
     }
   }
 
@@ -1019,7 +1070,15 @@ export default function App() {
   }
 
   async function handleTerminalCommand(command: string) {
-    if (!canRun) return;
+    try {
+      await submitTerminalCommand(command);
+    } catch (error) {
+      pushTerminalLogs([`[Terminal error] ${error instanceof Error ? error.message : "Command failed."}`]);
+    }
+  }
+
+  async function submitTerminalCommand(command: string) {
+    if (readOnly) return;
     if (!activeProject) return;
 
     if (demoMode) {
@@ -1090,24 +1149,24 @@ export default function App() {
     }
 
     if (activeRunSessionId) {
-      const result = await api.terminalInput(token, activeProject.id, { sessionId: activeRunSessionId, input: command });
-      const outputLines = result.output
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map((line) => `[Input] ${line}`);
-
-      setConsoleOpen(true);
-      pushTerminalLogs([`> ${command}`, ...outputLines]);
-      if (result.status === "running") {
-        setStatus("Program is waiting for more input");
-      } else {
-        setActiveRunSessionId(null);
-        setStatus(`Program exited${typeof result.code === "number" ? ` (${result.code})` : ""}`);
+      await api.terminalInput(token, activeProject.id, { sessionId: activeRunSessionId, input: command, cursor: sandboxCursor.current });
+      return;
+    }
+    const result = await api.terminalCommand(token, activeProject.id, { command });
+    if (currentEditor.current.projectId !== activeProject.id) {
+      if (result.sessionId?.startsWith("sandbox-")) {
+        void api.stopRunSession(token, activeProject.id, { sessionId: result.sessionId }).catch(() => {});
       }
       return;
     }
-
-    const result = await api.terminalCommand(token, activeProject.id, { command });
+    if (result.sessionId?.startsWith("sandbox-")) {
+      sandboxCursor.current = result.cursor ?? 0;
+      setConsoleOpen(true);
+      pushOutputLogs([`[Run] ${command}`, ...result.output.split(/\r?\n/).filter(Boolean)], 80);
+      setActiveRunSessionId(result.sessionId);
+      setStatus("Run submitted");
+      return;
+    }
     const outputLines = result.output
       .split(/\r?\n/)
       .filter(Boolean)
@@ -1134,17 +1193,12 @@ export default function App() {
 
     if (!activeProject || !activeRunSessionId) return;
 
-    const result = await api.stopRunSession(token, activeProject.id, { sessionId: activeRunSessionId });
-    const outputLines = result.output
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => `[Stop] ${line}`);
-
-    setActiveRunSessionId(null);
-    pushOutputLogs([`[Stop] Program terminated`, ...outputLines], 80);
-    setStatus("Program stopped");
+    try {
+      await api.stopRunSession(token, activeProject.id, { sessionId: activeRunSessionId, cursor: sandboxCursor.current });
+    } catch (error) {
+      pushOutputLogs([`[Stop error] ${error instanceof Error ? error.message : "Unable to stop the run."}`]);
+    }
   }
-
   const handleFileSelect = useCallback(
     async (path: string) => {
       if (!activeProject) return;
@@ -1424,7 +1478,7 @@ export default function App() {
                     setEditorValue(value);
                   }}
                   onCursorContextChange={setCursorContext}
-                  onSave={saveFile}
+                  onSave={async () => { await saveFile(); }}
                   onRun={runActiveFile}
                   onLanguageChange={handleLanguageChange}
                   diffMode={Boolean(visibleDiff)}

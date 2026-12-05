@@ -1,4 +1,4 @@
-import type { ChangeSetInput, DiffRequest, DiffTarget, DiffVerification, FlatFile, Project, ProposedChange, User,
+import type { ChangeSetInput, DiffRequest, DiffTarget, DiffVerification, FlatFile, Project, ProposedChange, RunResult, User,
   WorkspaceAuditEvent, WorkspaceKeyStatus, WorkspaceMember, WorkspaceRole } from "./types";
 
 const headers = (token?: string) => ({
@@ -82,7 +82,7 @@ export const api = {
       headers: headers(token)
     }),
   saveFile: (token: string, projectId: string, body: { path: string; content: string }) =>
-    request<{ ok: boolean }>(`/api/projects/${projectId}/files`, {
+    request<{ ok: boolean; revision: string }>(`/api/projects/${projectId}/files`, {
       method: "PUT",
       headers: headers(token),
       body: JSON.stringify(body)
@@ -111,25 +111,29 @@ export const api = {
       headers: headers(token),
       body: JSON.stringify(body)
     }),
-  runFile: (token: string, projectId: string, body: { path: string }) =>
-    request<{ ok: boolean; code: number | null; output: string; runtime: string; ranAt: string; sessionId: string | null; status: string }>(`/api/projects/${projectId}/run`, {
+  runFile: (token: string, projectId: string, body: { path: string; expectedRevision?: string }) =>
+    request<RunResult & { ranAt: string }>(`/api/projects/${projectId}/run`, {
       method: "POST",
       headers: headers(token),
       body: JSON.stringify(body)
+    }),
+  runStatus: (token: string, projectId: string, sessionId: string, cursor: number, signal: AbortSignal) =>
+    request<RunResult>(`/api/projects/${projectId}/run/${encodeURIComponent(sessionId)}?cursor=${cursor}`, {
+      headers: headers(token), signal, cache: "no-store"
     }),
   terminalCommand: (token: string, projectId: string, body: { command: string }) =>
-    request<{ ok: boolean; output: string; openedFile: string | null; executedAt: string }>(`/api/projects/${projectId}/terminal`, {
+    request<{ ok: boolean; output: string; openedFile: string | null; executedAt: string; sessionId?: string; cursor?: number }>(`/api/projects/${projectId}/terminal`, {
       method: "POST",
       headers: headers(token),
       body: JSON.stringify(body)
     }),
-  terminalInput: (token: string, projectId: string, body: { sessionId: string; input: string }) =>
+  terminalInput: (token: string, projectId: string, body: { sessionId: string; input: string; cursor?: number }) =>
     request<{ ok: boolean; output: string; status: string; code: number | null }>(`/api/projects/${projectId}/terminal/input`, {
       method: "POST",
       headers: headers(token),
       body: JSON.stringify(body)
     }),
-  stopRunSession: (token: string, projectId: string, body: { sessionId: string }) =>
+  stopRunSession: (token: string, projectId: string, body: { sessionId: string; cursor?: number }) =>
     request<{ ok: boolean; output: string; status: string }>(`/api/projects/${projectId}/terminal/stop`, {
       method: "POST",
       headers: headers(token),

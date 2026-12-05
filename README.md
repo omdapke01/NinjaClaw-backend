@@ -58,7 +58,7 @@ The checker receives a temporary snapshot with a 4 MiB and 1,500-file limit. It 
 
 Each account owns one workspace. A collaborator can find their account ID in **Workspace settings** and share it with the workspace owner to receive access. Editors can edit workspace files and use AI. Viewers can read shared projects. Only the owner can manage members, the workspace Gemini key, and audit history.
 
-Enable encrypted credential storage by setting `WORKSPACE_KEY_ENCRYPTION_KEY` to a persistent 32-byte hexadecimal key supplied by your deployment secret store. Then save or rotate the Gemini credential in **Workspace settings**. Keep the encryption key available across restarts. Production requires a strong `JWT_SECRET`, an explicit list of browser origins for Socket.IO, and a Gemini key for each workspace using AI. The shared `GEMINI_API_KEY` fallback is for local development. Host Run and Terminal are disabled in production and for shared projects.
+Enable encrypted credential storage by setting `WORKSPACE_KEY_ENCRYPTION_KEY` to a persistent 32-byte hexadecimal key supplied by your deployment secret store. Then save or rotate the Gemini credential in **Workspace settings**. Keep the encryption key available across restarts. Production requires a strong `JWT_SECRET`, an explicit list of browser origins for Socket.IO, and a Gemini key for each workspace using AI. The shared `GEMINI_API_KEY` fallback is for local development.
 
 `GEMINI_MODEL`, `GEMINI_COMPLETION_MODEL`, and `GEMINI_MULTI_FILE_MODEL` control routing. Workspace AI limits cover per-minute requests, estimated tokens, and active requests across server instances. The token budget reserves input bytes plus the output cap. It is a conservative application limit, separate from provider billing. Audit events include actor, operation, model, and applied file revisions. The audit store excludes credentials, prompts, diagnostics, and file contents.
 
@@ -66,5 +66,22 @@ Enable encrypted credential storage by setting `WORKSPACE_KEY_ENCRYPTION_KEY` to
 
 Open **Multi-file changes** from the AI panel, select two to five saved files, and describe the change. Review the proposed edits in Monaco and choose which files to include. **Verify selected** checks that set in one temporary snapshot. **Apply selected** checks each file revision and writes the set and its audit event in one MongoDB transaction. Configure a MongoDB replica set and rebuild the verifier image for this flow.
 
-Run `npm test --workspace backend` and `npm run typecheck --workspace frontend` for local checks. CI exercises Docker verification and MongoDB replica-set integration.
+## Run saved programs in isolated containers
+
+On the runner host, build the JavaScript image. The optional toolchain image adds Python 3, Java 17, and C++17.
+
+```sh
+docker build -t ninjaclaw-runner:local backend/runner/image
+docker build --target toolchains -t ninjaclaw-runner-toolchains:local backend/runner/image
+```
+
+Set the same random `RUNNER_SERVICE_TOKEN` of at least 32 characters on the API and runner. Set `RUNNER_IMAGE=ninjaclaw-runner:local` for the runner and, if built, `RUNNER_TOOLCHAIN_IMAGE=ninjaclaw-runner-toolchains:local`. Run `npm run runner` in the repository root. It uses process environment or the root `.env` file and listens at `127.0.0.1:4100` by default. Set `RUNNER_SERVICE_URL=http://127.0.0.1:4100` in `backend/.env` and restart the API. For a remote runner, use an internal HTTPS endpoint with a trusted certificate. Keep Docker access on the runner host.
+
+**Run** saves the current file and checks its revision before submitting a MongoDB snapshot. Use the console to see output, enter input, or stop an active program. The `run <file>` console command uses the same runner. Editors and owners can run saved files. Active sessions belong to the account that started them. A missing runner or toolchain returns an error. The API does not execute project code on its host.
+
+Each run has no external network access and uses an ephemeral workspace with limits on CPU, memory, processes, disk, output, and time. It receives saved source within the snapshot limit and excludes known secret files. Images do not install project dependencies. C++ builds the selected source file. Java uses the class named by the selected source file. The runner uses MongoDB snapshot reads, which require a replica set.
+
+Authenticated runner `/metrics` reports queue and startup time totals, completions, failures, cancellations, and timeouts. Queued jobs and recent results are currently held by one runner instance and expire. Durable queues, persisted snapshots, and hybrid retrieval remain separate scaling milestones.
+
+Run `npm test --workspace backend` and `npm run typecheck --workspace frontend` for local checks. CI exercises the Docker runner, Docker verifier, and MongoDB replica-set integration.
 

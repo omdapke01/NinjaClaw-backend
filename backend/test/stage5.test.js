@@ -42,7 +42,7 @@ test("workspace roles, audit, quotas, and multi-file apply", { skip: !mongoUri, 
   const setup = `data:text/javascript;base64,${Buffer.from(fakeProvider).toString("base64")}`;
   const child = spawn(process.execPath, ["--import", setup, fileURLToPath(new URL("../index.js", import.meta.url))], {
     env: { ...process.env, MONGODB_URI: mongoUri, MONGODB_DB_NAME: dbName, PORT: "4135",
-      JWT_SECRET: randomUUID(), GEMINI_API_KEY: "", DIFF_VERIFIER_IMAGE: "",
+      JWT_SECRET: randomUUID(), GEMINI_API_KEY: "", DIFF_VERIFIER_IMAGE: "", RUNNER_SERVICE_URL: "",
       WORKSPACE_KEY_ENCRYPTION_KEY: masterKey.toString("hex"), GEMINI_MULTI_FILE_MODEL: "test-multi-model" },
     stdio: ["ignore", "ignore", "pipe"]
   });
@@ -109,8 +109,8 @@ test("workspace roles, audit, quotas, and multi-file apply", { skip: !mongoUri, 
   assert.equal((await request("GET", "/api/workspace/settings", member.token)).data.key.configured, false);
   assert.equal((await request("PUT", memberPath, owner.token, { accountId: member.user.id, role: "editor" })).status, 200);
   assert.equal((await request("DELETE", route, member.token)).status, 403);
-  assert.equal((await request("POST", `${route}/run`, member.token, { path: "one.js" })).status, 403);
-  assert.equal((await request("POST", `${route}/run`, owner.token, { path: "one.js" })).status, 403);
+  assert.equal((await request("POST", `${route}/run`, member.token, { path: "one.js" })).status, 503);
+  assert.equal((await request("POST", `${route}/run`, owner.token, { path: "one.js" })).status, 503);
   const read = (filename) => request("GET", `${route}/files/content?path=${filename}`, member.token);
   const [one, two] = await Promise.all([read("one.js"), read("two.js")]);
   const proposal = await request("POST", "/api/ai/propose-changes", member.token, {

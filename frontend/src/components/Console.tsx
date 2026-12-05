@@ -22,10 +22,10 @@ export function Console({ terminalLogs, outputLogs, activeTab, isOpen, onToggle,
   const [dragging, setDragging] = useState(false);
 
   async function handleSubmit() {
-    const trimmed = command.trim();
-    if (!trimmed) return;
+    const submitted = hasActiveSession ? command : command.trim();
+    if (!submitted && !hasActiveSession) return;
     setCommand("");
-    await onCommand(trimmed);
+    await onCommand(submitted);
   }
 
   useEffect(() => {
@@ -107,7 +107,7 @@ export function Console({ terminalLogs, outputLogs, activeTab, isOpen, onToggle,
                     void handleSubmit();
                   }
                 }}
-                placeholder={hasActiveSession ? "Program is waiting for input..." : "Try: help, ls, code src/index.js, run hello.cpp"}
+                placeholder={hasActiveSession ? "Send input to the active run" : "Try: help, ls, or run src/index.js"}
                 className="flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground"
               />
             </div>

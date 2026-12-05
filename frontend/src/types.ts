@@ -76,6 +76,17 @@ export type CodeApplyAction = "replace" | "append" | "new-file";
 
 export type ConsoleTab = "terminal" | "output";
 
+export type RunResult = {
+  ok: boolean;
+  code: number | null;
+  output: string;
+  runtime: string;
+  status: string;
+  sessionId: string | null;
+  cursor?: number;
+  snapshotId?: string;
+};
+
 export type StyleProfile = {
   status: "idle" | "indexing" | "ready" | "failed";
   updatedAt?: string | null;
