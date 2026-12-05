@@ -1,12 +1,9 @@
 import Parser from "web-tree-sitter";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-// Find tree-sitter-wasms directory
-const wasmDir = path.resolve(__dirname, "../../node_modules/tree-sitter-wasms/out");
+const require = createRequire(import.meta.url);
+const wasmDir = path.join(path.dirname(require.resolve("tree-sitter-wasms/package.json")), "out");
 
 let parserInitialized = false;
 const loadedLanguages = new Map();
@@ -19,6 +16,7 @@ export async function initParser() {
 }
 
 function resolveLanguageName(filePath, runtime) {
+  if (path.extname(filePath).toLowerCase() === ".tsx") return "tsx";
   if (runtime) {
     if (runtime === "javascript") return "javascript";
     if (runtime === "typescript") return "typescript";
@@ -37,7 +35,6 @@ function resolveLanguageName(filePath, runtime) {
     case ".ts":
     case ".mts":
     case ".cts":
-    case ".tsx":
       return "typescript";
     case ".py":
       return "python";
@@ -118,7 +115,6 @@ const LANGUAGE_QUERIES = {
     (function_definition declarator: (function_declarator declarator: (identifier) @func.name)) @func.def
     (function_definition declarator: (function_declarator declarator: (field_identifier) @method.name)) @method.def
     (try_statement (catch_clause) @catch.clause) @try.block
-    (throw_expression) @throw.stmt
     (preproc_include) @import.stmt
   `
 };
@@ -191,90 +187,95 @@ export async function parseFileAST(filePath, content = "", runtime = null) {
   }
 
   const { parser, Lang } = langPack;
-  const tree = parser.parse(content);
-  const rootNode = tree.rootNode;
-  const queryString = LANGUAGE_QUERIES[language];
+  const queryString = LANGUAGE_QUERIES[language === "tsx" ? "typescript" : language];
 
   if (!queryString) {
     return { filePath, language, nodes: [], imports: [] };
   }
 
-  const query = Lang.query(queryString);
-  const captures = query.captures(rootNode);
+  const tree = parser.parse(content);
+  let query;
+  try {
+    query = Lang.query(queryString);
+    const captures = query.captures(tree.rootNode);
 
-  const nodes = [];
-  const imports = [];
-  const processedRanges = new Set();
+    const nodes = [];
+    const imports = [];
+    const processedRanges = new Set();
 
-  let currentClassName = "";
+    let currentClassName = "";
 
-  for (let i = 0; i < captures.length; i++) {
-    const capture = captures[i];
-    const { name, node } = capture;
-    const rangeKey = `${node.startIndex}-${node.endIndex}`;
+    for (let i = 0; i < captures.length; i++) {
+      const capture = captures[i];
+      const { name, node } = capture;
+      const rangeKey = `${node.startIndex}-${node.endIndex}`;
 
-    // Handle imports
-    if (name === "import.stmt") {
-      imports.push(node.text.trim());
-      continue;
+      // Handle imports
+      if (name === "import.stmt") {
+        imports.push(node.text.trim());
+        continue;
+      }
+
+      // Capture class context
+      if (name === "class.name" || name === "struct.name" || name === "interface.name") {
+        currentClassName = node.text.trim();
+      }
+
+      // Unified node representation
+      let nodeType = null;
+      let symbolPath = "";
+
+      const declaredName = node.childForFieldName ? node.childForFieldName("name")?.text : null;
+
+      if (name === "class.def" || name === "struct.def") {
+        nodeType = "class";
+        const clsName = declaredName || currentClassName || `Class_L${node.startPosition.row + 1}`;
+        currentClassName = clsName;
+        symbolPath = clsName;
+      } else if (name === "interface.def") {
+        nodeType = "interface";
+        const ifaceName = declaredName || currentClassName || `Interface_L${node.startPosition.row + 1}`;
+        symbolPath = ifaceName;
+      } else if (name === "method.def") {
+        nodeType = "method";
+        const methodName = declaredName || (node.childForFieldName ? node.childForFieldName("name")?.text : "method");
+        symbolPath = currentClassName ? `${currentClassName}.${methodName || "method"}` : (methodName || "method");
+      } else if (name === "func.def" || name === "arrow.def") {
+        nodeType = "function";
+        const funcName = declaredName || "anonymousFunction";
+        symbolPath = currentClassName ? `${currentClassName}.${funcName}` : (funcName || `func_L${node.startPosition.row + 1}`);
+      } else if (name === "try.block") {
+        nodeType = "error_handler";
+        symbolPath = currentClassName ? `${currentClassName}.try_catch_L${node.startPosition.row + 1}` : `try_catch_L${node.startPosition.row + 1}`;
+      }
+
+      if (nodeType && !processedRanges.has(rangeKey)) {
+        processedRanges.add(rangeKey);
+        const nodeText = content.slice(node.startIndex, node.endIndex);
+        const signatures = analyzeCodeSignatures(nodeText, language);
+
+        nodes.push({
+          symbolPath,
+          type: nodeType,
+          language,
+          filePath,
+          startLine: node.startPosition.row + 1,
+          endLine: node.endPosition.row + 1,
+          signatures,
+          code: nodeText
+        });
+      }
     }
 
-    // Capture class context
-    if (name === "class.name" || name === "struct.name" || name === "interface.name") {
-      currentClassName = node.text.trim();
-    }
-
-    // Unified node representation
-    let nodeType = null;
-    let symbolPath = "";
-
-    const declaredName = node.childForFieldName ? node.childForFieldName("name")?.text : null;
-
-    if (name === "class.def" || name === "struct.def") {
-      nodeType = "class";
-      const clsName = declaredName || currentClassName || `Class_L${node.startPosition.row + 1}`;
-      currentClassName = clsName;
-      symbolPath = clsName;
-    } else if (name === "interface.def") {
-      nodeType = "interface";
-      const ifaceName = declaredName || currentClassName || `Interface_L${node.startPosition.row + 1}`;
-      symbolPath = ifaceName;
-    } else if (name === "method.def") {
-      nodeType = "method";
-      const methodName = declaredName || (node.childForFieldName ? node.childForFieldName("name")?.text : "method");
-      symbolPath = currentClassName ? `${currentClassName}.${methodName || "method"}` : (methodName || "method");
-    } else if (name === "func.def" || name === "arrow.def") {
-      nodeType = "function";
-      const funcName = declaredName || "anonymousFunction";
-      symbolPath = currentClassName ? `${currentClassName}.${funcName}` : (funcName || `func_L${node.startPosition.row + 1}`);
-    } else if (name === "try.block") {
-      nodeType = "error_handler";
-      symbolPath = currentClassName ? `${currentClassName}.try_catch_L${node.startPosition.row + 1}` : `try_catch_L${node.startPosition.row + 1}`;
-    }
-
-    if (nodeType && !processedRanges.has(rangeKey)) {
-      processedRanges.add(rangeKey);
-      const nodeText = content.slice(node.startIndex, node.endIndex);
-      const signatures = analyzeCodeSignatures(nodeText, language);
-
-      nodes.push({
-        symbolPath,
-        type: nodeType,
-        language,
-        filePath,
-        startLine: node.startPosition.row + 1,
-        endLine: node.endPosition.row + 1,
-        signatures,
-        code: nodeText
-      });
-    }
+    return {
+      filePath,
+      language,
+      nodes,
+      imports,
+      totalLines: (content.match(/\n/g) || []).length + 1
+    };
+  } finally {
+    query?.delete();
+    tree.delete();
   }
-
-  return {
-    filePath,
-    language,
-    nodes,
-    imports,
-    totalLines: (content.match(/\n/g) || []).length + 1
-  };
 }

@@ -45,10 +45,8 @@ const SECRET_PATTERNS = [
   // Generic Password/Secret Assignments
   {
     name: "Generic Secret Assignment",
-    regex: /(?:password|passwd|api_key|apikey|secret_key|auth_token|client_secret)\s*[:=]\s*["']([^"'\r\n]{8,})["']/gi,
-    replaceFn: (match) => {
-      return match.replace(/["']([^"'\r\n]{8,})["']/, `"[REDACTED_SECRET]"`);
-    }
+    regex: /((?:password|passwd|api_key|apikey|secret_key|auth_token|client_secret)["']?\s*[:=]\s*)(["'])([^"'\r\n]{8,})\2/gi,
+    replaceFn: (_match, assignment, quote) => `${assignment}${quote}[REDACTED_SECRET]${quote}`
   }
 ];
 

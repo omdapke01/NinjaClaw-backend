@@ -30,6 +30,7 @@ export class GeminiContextCacheManager {
         `https://generativelanguage.googleapis.com/v1beta/cachedContents?key=${encodeURIComponent(apiKey)}`,
         {
           method: "POST",
+          signal: AbortSignal.timeout(4000),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             model: normalizedModel,

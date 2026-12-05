@@ -1,84 +1,62 @@
 import { Worker } from "node:worker_threads";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import os from "node:os";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const workerPath = path.join(__dirname, "astWorker.js");
 
 class AstWorkerPool {
   constructor(size = Math.min(4, Math.max(1, os.cpus().length - 1))) {
-    this.size = size;
-    this.workers = [];
-    this.freeWorkers = [];
+    this.workers = new Set();
     this.queue = [];
-    this.pendingJobs = new Map();
+    this.closed = false;
     this.nextJobId = 1;
-    this.init();
+    for (let i = 0; i < size; i++) this.startWorker();
   }
 
-  init() {
-    for (let i = 0; i < this.size; i++) {
-      const worker = new Worker(workerPath);
-      const workerWrapper = { id: i, worker };
+  startWorker() {
+    const worker = new Worker(new URL("./astWorker.js", import.meta.url));
+    const slot = { worker, job: null };
+    this.workers.add(slot);
 
-      worker.on("message", (msg) => {
-        const { id, ok, result, error } = msg;
-        const job = this.pendingJobs.get(id);
-        if (job) {
-          this.pendingJobs.delete(id);
-          if (ok) job.resolve(result);
-          else job.reject(new Error(error));
-        }
-
-        this.freeWorkers.push(workerWrapper);
+    worker.on("message", ({ id, ok, result, error }) => {
+      const job = slot.job;
+      if (job?.id !== id) return;
+      slot.job = null;
+      if (ok) job.resolve(result);
+      else job.reject(new Error(error));
+      this.processQueue();
+    });
+    worker.on("error", (error) => slot.job?.reject(error));
+    worker.on("exit", () => {
+      this.workers.delete(slot);
+      slot.job?.reject(new Error("AST worker exited before completing the parse."));
+      if (!this.closed) {
+        this.startWorker();
         this.processQueue();
-      });
-
-      worker.on("error", (err) => {
-        console.error(`[AstWorkerPool] Worker ${i} encountered error:`, err);
-      });
-
-      this.workers.push(workerWrapper);
-      this.freeWorkers.push(workerWrapper);
-    }
+      }
+    });
   }
 
   processQueue() {
-    while (this.queue.length > 0 && this.freeWorkers.length > 0) {
+    for (const slot of this.workers) {
+      if (!this.queue.length) break;
+      if (slot.job) continue;
       const job = this.queue.shift();
-      const workerWrapper = this.freeWorkers.pop();
-      this.pendingJobs.set(job.id, job);
-      workerWrapper.worker.postMessage({
-        id: job.id,
-        filePath: job.filePath,
-        content: job.content,
-        runtime: job.runtime
-      });
+      slot.job = job;
+      const { id, filePath, content, runtime } = job;
+      slot.worker.postMessage({ id, filePath, content, runtime });
     }
   }
 
   parseFile(filePath, content, runtime = null) {
+    if (this.closed) return Promise.reject(new Error("The AST worker pool is closed."));
     return new Promise((resolve, reject) => {
-      const id = this.nextJobId++;
-      this.queue.push({ id, filePath, content, runtime, resolve, reject });
+      this.queue.push({ id: this.nextJobId++, filePath, content, runtime, resolve, reject });
       this.processQueue();
     });
   }
 
-  async parseFiles(files) {
-    return Promise.all(
-      files.map((file) => this.parseFile(file.path, file.content || "", file.language || null))
-    );
-  }
-
-  terminate() {
-    for (const w of this.workers) {
-      w.worker.terminate();
-    }
-    this.workers = [];
-    this.freeWorkers = [];
+  async terminate() {
+    this.closed = true;
+    for (const job of this.queue.splice(0)) job.reject(new Error("The AST worker pool is closed."));
+    await Promise.all(Array.from(this.workers, ({ worker }) => worker.terminate()));
   }
 }
 

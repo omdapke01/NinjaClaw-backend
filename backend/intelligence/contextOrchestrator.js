@@ -1,6 +1,6 @@
-import { dependencyGraph } from "./dependencyGraph.js";
+import { projectGraphs, projectGraphKey } from "./dependencyGraph.js";
 import { matchRelevantExemplars, formatExemplarsForPrompt } from "./exemplarMatcher.js";
-import { scrubSecrets } from "./secretScrubber.js";
+import { isSensitiveFile, scrubSecrets } from "./secretScrubber.js";
 import { contextCacheManager } from "./contextCache.js";
 
 function runtimeLabel(language) {
@@ -16,13 +16,7 @@ function runtimeLabel(language) {
 
 export class ContextOrchestrator {
   constructor() {
-    this.dependencyGraph = dependencyGraph;
     this.cacheManager = contextCacheManager;
-  }
-
-  // Update dependency graph when project files change
-  syncProjectFiles(parsedFiles = []) {
-    this.dependencyGraph.updateProjectFiles(parsedFiles);
   }
 
   buildOrchestratedPrompt({
@@ -39,11 +33,13 @@ export class ContextOrchestrator {
 
     // 1. Dependency Signatures (1-2 hops)
     let dependencySection = "";
-    if (activeFilePath) {
-      const depSignatures = this.dependencyGraph.extractDependencySignatures(activeFilePath, 2);
+    if (activeFilePath && project && !isSensitiveFile(activeFilePath)) {
+      const graph = projectGraphs.get(projectGraphKey(project.ownerId, project.id));
+      const depSignatures = graph?.extractDependencySignatures(activeFilePath, 2)
+        .filter((entry) => !isSensitiveFile(entry.filePath)) ?? [];
       if (depSignatures.length > 0) {
         const blocks = depSignatures.map((d) =>
-          `// File: ${d.filePath} (hop ${d.hop})\n${d.signaturesSummary}`
+          `// File: ${d.filePath} (hop ${d.hop})\n${scrubSecrets(d.signaturesSummary, d.filePath)}`
         );
         dependencySection = [
           "",
@@ -58,12 +54,14 @@ export class ContextOrchestrator {
     // 2. Dynamic Exemplar Matching
     let exemplarSection = "";
     if (styleProfile?.exemplars && styleProfile.exemplars.length > 0) {
-      const matched = matchRelevantExemplars(styleProfile.exemplars, {
+      const matched = matchRelevantExemplars(styleProfile.exemplars.filter((entry) => !isSensitiveFile(entry.filePath)), {
         userMessage: message,
         activeFilePath,
         intent
       });
-      exemplarSection = formatExemplarsForPrompt(matched);
+      exemplarSection = formatExemplarsForPrompt(matched.map((entry) => ({
+        ...entry, code: scrubSecrets(entry.code, entry.filePath)
+      })));
     }
 
     // 3. Style DNA Conventions
@@ -110,11 +108,7 @@ export class ContextOrchestrator {
       "- If the user explicitly asks for a brand new file or a complete standalone program from scratch, you may return the complete file in a fenced code block."
     ].join("\n");
 
-    const fullPrompt = [
-      systemInstructions,
-      styleDnaSection,
-      exemplarSection,
-      dependencySection,
+    const dynamicPrompt = [
       "",
       `Project: ${project?.name || "Unknown project"}`,
       `Active file: ${activeFilePath || "None"}`,
@@ -127,15 +121,16 @@ export class ContextOrchestrator {
     ].filter(Boolean).join("\n");
 
     // Static prefix for Gemini Context Caching
-    const staticPrefix = [
+    const staticPrefix = scrubSecrets([
       systemInstructions,
       styleDnaSection,
       exemplarSection,
       dependencySection
-    ].filter(Boolean).join("\n");
+    ].filter(Boolean).join("\n"));
 
     return {
-      fullPrompt,
+      fullPrompt: [staticPrefix, dynamicPrompt].join("\n"),
+      dynamicPrompt,
       staticPrefix,
       systemInstructions
     };

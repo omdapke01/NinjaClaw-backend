@@ -1,3 +1,5 @@
+import { scrubSecrets } from "./secretScrubber.js";
+
 // Style Profile Extractor
 const STYLE_PROFILE_SCHEMA = {
   type: "object",
@@ -155,7 +157,7 @@ export async function extractStyleProfile({ configFacts, sampledFiles, allNodes,
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          contents: [{ role: "user", parts: [{ text: scrubSecrets(prompt) }] }],
           generationConfig: {
             temperature: 0.1,
             topP: 0.8,

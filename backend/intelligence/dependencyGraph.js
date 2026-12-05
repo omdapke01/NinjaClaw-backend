@@ -140,4 +140,8 @@ export class DependencyGraph {
   }
 }
 
-export const dependencyGraph = new DependencyGraph();
+export const projectGraphs = new Map();
+
+export function projectGraphKey(ownerId, projectId) {
+  return JSON.stringify([ownerId, projectId]);
+}

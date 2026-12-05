@@ -31,6 +31,16 @@ export type ChatMessage = {
   id: string;
   role: "assistant" | "user";
   content: string;
+  diffTarget?: DiffTarget | null;
+  diffBaseContent?: string;
+};
+
+export type DiffTarget = { projectId: string; filePath: string; baseRevision: string };
+export type DiffRequest = DiffTarget & { patch: string };
+export type DiffVerification = DiffTarget & {
+  status: "passed" | "failed" | "unavailable";
+  diagnostics: string;
+  patchHash: string;
 };
 
 export type AiAction = "explain" | "fix" | "continue" | "generate";

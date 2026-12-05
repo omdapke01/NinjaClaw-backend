@@ -8,7 +8,7 @@ type ChatPanelProps = {
   onSend: (content: string) => Promise<void> | void;
   onAction: (action: AiAction) => Promise<void> | void;
   onApplyCode: (action: CodeApplyAction, payload: { language: string; code: string }) => Promise<void> | void;
-  onPreviewDiff?: (aiReply: string) => void;
+  onPreviewDiff?: (message: ChatMessage) => void;
   isGenerating: boolean;
   activeLanguageLabel: string;
   activeFile: string | null;
@@ -147,7 +147,7 @@ export function ChatPanel({
                 content={message.content}
                 canApply={message.role === "assistant"}
                 onApplyCode={onApplyCode}
-                onPreviewDiff={onPreviewDiff}
+                onPreviewDiff={onPreviewDiff ? () => onPreviewDiff(message) : undefined}
               />
             </div>
             {message.role === "user" ? (
@@ -242,7 +242,7 @@ function MessageContent({
   content: string;
   canApply: boolean;
   onApplyCode: (action: CodeApplyAction, payload: { language: string; code: string }) => Promise<void> | void;
-  onPreviewDiff?: (aiReply: string) => void;
+  onPreviewDiff?: () => void;
 }) {
   const diffHunks = canApply ? extractDiffHunks(content) : [];
   const blocks = content.split(/```/);
@@ -257,7 +257,7 @@ function MessageContent({
               <span>AI Diff Suggested ({diffHunks.length} hunk{diffHunks.length === 1 ? "" : "s"})</span>
             </div>
             <button
-              onClick={() => onPreviewDiff(content)}
+              onClick={onPreviewDiff}
               className="flex items-center gap-1 rounded bg-amber-500/20 px-2.5 py-1 text-xs font-medium text-amber-300 transition hover:bg-amber-500/30 border border-amber-500/30 shadow-sm"
             >
               <GitCompare className="h-3 w-3" />

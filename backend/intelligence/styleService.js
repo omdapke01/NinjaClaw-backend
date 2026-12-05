@@ -1,26 +1,25 @@
 import crypto from "node:crypto";
-import path from "node:path";
-import fs from "node:fs/promises";
 import { astWorkerPool } from "./astWorkerPool.js";
 import { sniffConfigFiles } from "./configSniffer.js";
 import { sampleStratifiedFiles } from "./fileSampler.js";
 import { extractStyleProfile } from "./styleExtractor.js";
-import { dependencyGraph } from "./dependencyGraph.js";
+import { DependencyGraph, projectGraphKey, projectGraphs } from "./dependencyGraph.js";
+import { isSensitiveFile } from "./secretScrubber.js";
 
 function sha256(content = "") {
   return crypto.createHash("sha256").update(content).digest("hex");
 }
 
 export class StyleService {
-  constructor({ projectsCollection, filesCollection, io, tempRootDir, geminiApiKey, geminiModel }) {
+  constructor({ projectsCollection, filesCollection, io, geminiApiKey, geminiModel }) {
     this.projectsCollection = projectsCollection;
     this.filesCollection = filesCollection;
     this.io = io;
-    this.tempRootDir = tempRootDir;
     this.geminiApiKey = geminiApiKey;
     this.geminiModel = geminiModel;
     // In-memory cache of AST nodes per project: projectId -> Map(filePath -> astResult)
     this.projectAstCache = new Map();
+    this.projectJobs = new Map();
   }
 
   async getStyleProfile(projectId, ownerId) {
@@ -76,40 +75,70 @@ export class StyleService {
     return this.getStyleProfile(projectId, ownerId);
   }
 
-  async indexProjectStyle(projectId, ownerId, forceReindex = false) {
-    const project = await this.projectsCollection.findOne({ id: projectId, ownerId });
-    if (!project) throw new Error("Project not found");
+  enqueueProjectJob(key, task) {
+    const previous = this.projectJobs.get(key) ?? Promise.resolve();
+    const job = previous.catch(() => {}).then(task);
+    this.projectJobs.set(key, job);
+    return job.finally(() => {
+      if (this.projectJobs.get(key) === job) this.projectJobs.delete(key);
+    });
+  }
 
-    // Fetch all project files from MongoDB
-    const files = await this.filesCollection.find({ projectId, ownerId }, { projection: { _id: 0, path: 1, content: 1, language: 1 } }).toArray();
+  async loadProjectContext(projectId, ownerId, key) {
+    const files = (await this.filesCollection.find(
+      { projectId, ownerId }, { projection: { _id: 0, path: 1, content: 1, language: 1 } }
+    ).toArray()).filter((file) => typeof file.content === "string" && !isSensitiveFile(file.path) &&
+      !file.path.split("/").some((part) => ["node_modules", ".git", "dist", ".ninjaclaw"].includes(part)));
 
-    // 1. Calculate incremental hashes
-    const currentHashes = {};
-    const changedFiles = [];
-    const previousHashes = project.styleProfile?.fileHashes || {};
-
-    let projectCache = this.projectAstCache.get(projectId);
-    if (!projectCache) {
-      projectCache = new Map();
-      this.projectAstCache.set(projectId, projectCache);
-    }
-
-    for (const f of files) {
-      // Ignore binary or non-source directories
-      if (f.path.includes("node_modules") || f.path.includes(".git/") || f.path.includes("dist/")) continue;
-      const hash = sha256(f.content || "");
-      currentHashes[f.path] = hash;
-
-      if (forceReindex || previousHashes[f.path] !== hash || !projectCache.has(f.path)) {
-        changedFiles.push(f);
+    const previous = this.projectAstCache.get(key) ?? new Map();
+    const current = new Map();
+    let changedFiles = 0;
+    for (const file of files) {
+      const hash = sha256(file.content);
+      const cached = previous.get(file.path);
+      if (cached?.ast && cached.hash === hash && cached.language === file.language) {
+        current.set(file.path, cached);
+      } else {
+        const ast = await astWorkerPool.parseFile(file.path, file.content, file.language).catch((error) => {
+          console.error("[AST indexing]", error.message);
+          return null;
+        });
+        current.set(file.path, { hash, language: file.language, ast });
+        changedFiles++;
       }
     }
+    this.projectAstCache.set(key, current);
+    const allParsedFiles = Array.from(current.values(), (entry) => entry.ast).filter((ast) => ast && !ast.error);
+    if (changedFiles || current.size !== previous.size || !projectGraphs.has(key)) {
+      const graph = new DependencyGraph();
+      graph.updateProjectFiles(allParsedFiles);
+      projectGraphs.set(key, graph);
+    }
+    const currentHashes = Object.fromEntries(Array.from(current, ([filePath, entry]) => [filePath, entry.hash]));
+    return { files, currentHashes, allParsedFiles, changedFiles };
+  }
 
-    // If no files changed and already ready, avoid unnecessary LLM & AST calls
-    if (!forceReindex && changedFiles.length === 0 && project.styleProfile?.status === "ready") {
+  hydrateProject(projectId, ownerId) {
+    const key = projectGraphKey(ownerId, projectId);
+    return this.enqueueProjectJob(key, () => this.loadProjectContext(projectId, ownerId, key));
+  }
+
+  indexProjectStyle(projectId, ownerId, forceReindex = false) {
+    const key = projectGraphKey(ownerId, projectId);
+    return this.enqueueProjectJob(key, () => this.indexStyle(projectId, ownerId, key, forceReindex));
+  }
+
+  async indexStyle(projectId, ownerId, key, forceReindex) {
+    const project = await this.projectsCollection.findOne({ id: projectId, ownerId });
+    if (!project) return null;
+
+    const { files, currentHashes, allParsedFiles, changedFiles } = await this.loadProjectContext(projectId, ownerId, key);
+    const previousHashes = project.styleProfile?.fileHashes ?? {};
+    if (!forceReindex && project.styleProfile?.status === "ready" &&
+        Object.keys(previousHashes).length === Object.keys(currentHashes).length &&
+        Object.entries(currentHashes).every(([filePath, hash]) => previousHashes[filePath] === hash)) {
       return project.styleProfile;
     }
-
     // Set status to indexing
     await this.projectsCollection.updateOne(
       { id: projectId, ownerId },
@@ -122,25 +151,12 @@ export class StyleService {
         event: "STYLE_INDEX_START",
         status: "indexing",
         totalFiles: files.length,
-        changedFiles: changedFiles.length
+        changedFiles
       });
     }
 
     try {
-      // 2. Offload AST parsing of changed files to Worker Threads pool
-      if (changedFiles.length > 0) {
-        const parsedBatch = await astWorkerPool.parseFiles(changedFiles);
-        for (let i = 0; i < changedFiles.length; i++) {
-          projectCache.set(changedFiles[i].path, parsedBatch[i]);
-        }
-      }
-
-      // Collect all AST parsed files for this project
-      const allParsedFiles = Array.from(projectCache.values());
-      const allNodes = allParsedFiles.flatMap((f) => f.nodes || []);
-
-      // Synchronize Live Dependency Graph
-      dependencyGraph.updateProjectFiles(allParsedFiles);
+      const allNodes = allParsedFiles.flatMap((file) => file.nodes);
 
       // 3. Tier 1: Deterministic Config Sniffing (Zero LLM Tokens)
       const configFacts = sniffConfigFiles(files);
@@ -157,28 +173,21 @@ export class StyleService {
         model: this.geminiModel
       });
 
-      const userOverrides = project.styleProfile?.userOverrides || {};
-      const now = new Date().toISOString();
-
       const updatedProfile = {
         status: "ready",
         lastIndexedCommit: null,
-        updatedAt: now,
+        updatedAt: new Date().toISOString(),
         fileHashes: currentHashes,
         conventions: extracted.conventions,
-        exemplars: extracted.exemplars,
-        userOverrides
+        exemplars: extracted.exemplars
       };
 
-      // 6. MongoDB as Runtime Authority
-      await this.projectsCollection.updateOne(
+      const { matchedCount } = await this.projectsCollection.updateOne(
         { id: projectId, ownerId },
-        { $set: { styleProfile: updatedProfile } }
+        { $set: Object.fromEntries(Object.entries(updatedProfile).map(([field, value]) => [`styleProfile.${field}`, value])) }
       );
-
-      // 7. Write .ninjaclaw/style-profile.json to MongoDB project files & disk
-      await this.exportStyleProfileFile(projectId, ownerId, updatedProfile);
-
+      if (!matchedCount) return null;
+      await this.exportStyleProfileFile(projectId, ownerId);
       // 8. WebSocket Event Broadcast
       if (this.io) {
         this.io.to(ownerId).emit("style:completed", {
@@ -189,7 +198,7 @@ export class StyleService {
         });
       }
 
-      return updatedProfile;
+      return this.getStyleProfile(projectId, ownerId);
     } catch (err) {
       console.error(`[StyleService] Failed to index style for project ${projectId}:`, err);
       await this.projectsCollection.updateOne(

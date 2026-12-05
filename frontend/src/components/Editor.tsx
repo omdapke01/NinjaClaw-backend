@@ -2,7 +2,7 @@ import MonacoEditor, { DiffEditor, type Monaco } from "@monaco-editor/react";
 import { Play, Save } from "lucide-react";
 import { useState, useRef } from "react";
 import { getLanguageMeta } from "../lib";
-import type { EditorCursorContext, LanguageOption } from "../types";
+import type { DiffVerification, EditorCursorContext, LanguageOption } from "../types";
 import { DiffReviewBar } from "./DiffReviewBar";
 
 type EditorProps = {
@@ -20,6 +20,10 @@ type EditorProps = {
   modifiedValue?: string;
   diffStats?: { added: number; removed: number };
   hunkCount?: number;
+  verification?: DiffVerification;
+  diffError?: string;
+  pendingDiffAction?: "verify" | "apply";
+  onVerifyDiff?: () => void;
   onAcceptDiff?: () => void;
   onRejectDiff?: () => void;
 };
@@ -54,12 +58,13 @@ export function Editor(props: EditorProps) {
 
     for (const providerLanguage of ["javascript", "python", "cpp", "java"]) {
       monaco.languages.registerCompletionItemProvider(providerLanguage, {
-        provideCompletionItems() {
+        provideCompletionItems(_model, position) {
           return {
             suggestions: providerLanguage === "python"
               ? [
                   {
                     label: "ifmain",
+                    range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column),
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: "if __name__ == '__main__':\n    main()",
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
@@ -108,6 +113,10 @@ export function Editor(props: EditorProps) {
           stats={props.diffStats || { added: 0, removed: 0 }}
           hunkCount={props.hunkCount || 1}
           sideBySide={sideBySide}
+          verification={props.verification}
+          error={props.diffError}
+          pending={props.pendingDiffAction}
+          onVerify={() => props.onVerifyDiff?.()}
           onToggleSideBySide={() => setSideBySide((prev) => !prev)}
           onAccept={() => props.onAcceptDiff?.()}
           onReject={() => props.onRejectDiff?.()}

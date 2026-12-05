@@ -1,4 +1,4 @@
-import type { FlatFile, Project, User } from "./types";
+import type { DiffRequest, DiffTarget, DiffVerification, FlatFile, Project, User } from "./types";
 
 const headers = (token?: string) => ({
   "Content-Type": "application/json",
@@ -49,7 +49,7 @@ export const api = {
       headers: headers(token)
     }),
   getFileContent: (token: string, projectId: string, filePath: string) =>
-    request<{ content: string }>(`/api/projects/${projectId}/files/content?path=${encodeURIComponent(filePath)}`, {
+    request<{ content: string; revision: string }>(`/api/projects/${projectId}/files/content?path=${encodeURIComponent(filePath)}`, {
       headers: headers(token)
     }),
   saveFile: (token: string, projectId: string, body: { path: string; content: string }) =>
@@ -118,12 +118,16 @@ export const api = {
     },
     signal?: AbortSignal
   ) =>
-    request<{ ok: boolean; reply: string; model: string }>("/api/ai/chat", {
+    request<{ ok: boolean; reply: string; model: string; diffTarget: DiffTarget | null }>("/api/ai/chat", {
       method: "POST",
       headers: headers(token),
       body: JSON.stringify(body),
       signal
     }),
+  verifyDiff: (token: string, body: DiffRequest) =>
+    request<DiffVerification>("/api/ai/verify-diff", { method: "POST", headers: headers(token), body: JSON.stringify(body) }),
+  applyDiff: (token: string, body: DiffRequest) =>
+    request<{ content: string }>("/api/ai/apply-diff", { method: "POST", headers: headers(token), body: JSON.stringify(body) }),
   aiSuggest: (
     token: string,
     body: {

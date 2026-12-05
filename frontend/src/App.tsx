@@ -22,7 +22,7 @@ import {
 } from "./demo";
 import { getLanguageMeta, inferLanguageFromPath } from "./lib";
 import { parseAiDiffResponse } from "./lib/diffParser";
-import type { AiAction, ChatMessage, CodeApplyAction, ConsoleTab, EditorCursorContext, FlatFile, LanguageOption, Project, StyleProfile, User } from "./types";
+import type { AiAction, ChatMessage, CodeApplyAction, ConsoleTab, DiffRequest, DiffVerification, EditorCursorContext, FlatFile, LanguageOption, Project, StyleProfile, User } from "./types";
 
 const initialLogs = [
   "[NinjaClaw] Workspace updates channel connected.",
@@ -77,12 +77,20 @@ export default function App() {
   const [styleProfile, setStyleProfile] = useState<StyleProfile | null>(null);
   const [isIndexingStyle, setIsIndexingStyle] = useState(false);
   const [diffPreview, setDiffPreview] = useState<{
-    filePath: string;
+    request: DiffRequest;
     originalContent: string;
     proposedContent: string;
     stats: { added: number; removed: number };
     hunkCount: number;
+    verification?: DiffVerification;
+    error?: string;
+    pending?: "verify" | "apply";
   } | null>(null);
+
+  const currentEditor = useRef({ projectId: activeProject?.id, filePath: activeFile, content: editorValue });
+  currentEditor.current = { projectId: activeProject?.id, filePath: activeFile, content: editorValue };
+  const visibleDiff = diffPreview && diffPreview.request.projectId === activeProject?.id &&
+    diffPreview.request.filePath === activeFile && diffPreview.originalContent === editorValue ? diffPreview : null;
 
   const activeLanguageLabel = useMemo(() => getLanguageMeta(language).label, [language]);
 
@@ -195,7 +203,7 @@ export default function App() {
       pushOutputLogs([`[Style DNA] Indexing failed: ${event.error}`]);
     });
 
-    return () => socket.disconnect();
+    return () => { socket.disconnect(); };
   }, [token, activeProject?.id, activeFile, demoMode, pushTerminalLogs, pushOutputLogs]);
 
   useEffect(() => {
@@ -295,17 +303,19 @@ export default function App() {
       setEditorValue(content);
       setLanguage(inferLanguageFromPath(filePath));
       setOpenFiles((current) => (current.includes(filePath) ? current : [...current, filePath]));
-      setInlineSuggestion(null);
       setStatus(`Opened ${filePath}`);
       return;
     }
 
     const result = await api.getFileContent(activeToken, projectId, filePath);
+    setDiffPreview((current) => current?.request.projectId === projectId && current.request.filePath === filePath &&
+      current.request.baseRevision !== result.revision
+      ? { ...current, verification: undefined, error: "The file changed. Request a new diff." }
+      : current);
     setActiveFile(filePath);
     setEditorValue(result.content);
     setLanguage(inferLanguageFromPath(filePath));
     setOpenFiles((current) => (current.includes(filePath) ? current : [...current, filePath]));
-    setInlineSuggestion(null);
     setStatus(`Opened ${filePath}`);
   }
 
@@ -663,64 +673,57 @@ export default function App() {
     }
   }, [token, activeProject?.id, pushOutputLogs]);
 
-  const handlePreviewDiff = useCallback(
-    (aiReply: string) => {
-      if (!activeFile) {
-        pushOutputLogs(["[AI Diff] Please open a file first to preview diffs."]);
-        return;
-      }
-      const parsed = parseAiDiffResponse(editorValue, aiReply);
-      if (!parsed.hasDiff) {
-        pushOutputLogs(["[AI Diff] No Search/Replace diff hunks detected in this message."]);
-        return;
-      }
-      if (parsed.error) {
-        pushOutputLogs([`[AI Diff Warning] ${parsed.error}`]);
-      }
-      setDiffPreview({
-        filePath: activeFile,
-        originalContent: editorValue,
-        proposedContent: parsed.proposedContent,
-        stats: parsed.stats,
-        hunkCount: parsed.hunks.length
-      });
-      pushOutputLogs([
-        `[AI Diff] Previewing ${parsed.hunks.length} hunk(s) (+${parsed.stats.added}, -${parsed.stats.removed} lines) on ${activeFile}`
-      ]);
-    },
-    [activeFile, editorValue, pushOutputLogs]
-  );
-
-  const handleAcceptDiff = useCallback(async () => {
-    if (!diffPreview || !activeProject) return;
-    const { filePath, proposedContent } = diffPreview;
-    setEditorValue(proposedContent);
-    setDiffPreview(null);
-
-    if (demoMode) {
-      setDemoState((current) => {
-        const nextContents = { ...current.fileContents, [demoFileKey(activeProject.id, filePath)]: proposedContent };
-        return { ...current, fileContents: nextContents };
-      });
-      pushOutputLogs([`[AI Diff] Accepted diff changes applied to ${filePath}`]);
+  function handlePreviewDiff(message: ChatMessage) {
+    const target = message.diffTarget;
+    if (!target || target.projectId !== activeProject?.id || target.filePath !== activeFile) {
+      pushOutputLogs(["[AI Diff] Open the original saved file and request a new diff if needed."]);
       return;
     }
-
-    try {
-      await api.saveFile(token, activeProject.id, { path: filePath, content: proposedContent });
-      pushOutputLogs([`[AI Diff] Accepted diff changes successfully saved to ${filePath}`]);
-    } catch (saveError) {
-      const msg = saveError instanceof Error ? saveError.message : "Failed to save file";
-      pushOutputLogs([`[AI Diff Error] ${msg}`]);
+    if (message.diffBaseContent !== editorValue) {
+      pushOutputLogs(["[AI Diff] The editor changed since this suggestion. Save and request a new diff."]);
+      return;
     }
-  }, [diffPreview, activeProject, demoMode, token, pushOutputLogs]);
+    const parsed = parseAiDiffResponse(editorValue, message.content);
+    if (!parsed.ok) {
+      pushOutputLogs([`[AI Diff] ${parsed.error}`]);
+      return;
+    }
+    setDiffPreview({
+      request: { ...target, patch: message.content },
+      originalContent: editorValue,
+      proposedContent: parsed.patchedContent,
+      stats: parsed.stats,
+      hunkCount: parsed.hunkCount
+    });
+  }
 
-  const handleRejectDiff = useCallback(() => {
-    if (!diffPreview) return;
-    pushOutputLogs([`[AI Diff] Discarded proposed changes for ${diffPreview.filePath}`]);
-    setDiffPreview(null);
-  }, [diffPreview, pushOutputLogs]);
-
+  async function handleDiffAction(action: "verify" | "apply") {
+    if (!visibleDiff || visibleDiff.pending) return;
+    const preview = visibleDiff;
+    const updatePreview = (update: Partial<typeof preview> | null) => {
+      setDiffPreview((current) => current?.request === preview.request
+        ? update ? { ...current, ...update } : null
+        : current);
+    };
+    updatePreview({ pending: action, error: undefined });
+    try {
+      if (action === "verify") {
+        const verification = await api.verifyDiff(token, preview.request);
+        updatePreview({ verification });
+      } else {
+        const { content } = await api.applyDiff(token, preview.request);
+        const editor = currentEditor.current;
+        if (editor.projectId === preview.request.projectId && editor.filePath === preview.request.filePath &&
+            editor.content === preview.originalContent) setEditorValue(content);
+        updatePreview(null);
+        pushOutputLogs([`[AI Diff] Saved changes to ${preview.request.filePath}`]);
+      }
+    } catch (error) {
+      updatePreview({ verification: undefined, error: error instanceof Error ? error.message : "Diff request failed." });
+    } finally {
+      updatePreview({ pending: undefined });
+    }
+  }
   async function handleChatSend(content: string) {
     setChatMessages((current) => [...current, { id: `user-${Date.now()}`, role: "user", content }]);
     setIsGenerating(true);
@@ -756,7 +759,9 @@ export default function App() {
         {
           id: `assistant-${Date.now()}`,
           role: "assistant",
-          content: result.reply
+          content: result.reply,
+          diffTarget: result.diffTarget,
+          diffBaseContent: result.diffTarget ? editorValue : undefined
         }
       ]);
       pushOutputLogs([`[AI] Reply received from ${result.model}`]);
@@ -784,11 +789,11 @@ export default function App() {
     }
 
     if (action === "fix") {
-      return `Fix the current ${label} file. Explain the bug briefly, then return the corrected full code in one fenced ${language} block.`;
+      return `Fix the current ${label} file. Explain the bug briefly and propose Search/Replace hunks.`;
     }
 
     if (action === "continue") {
-      return `Continue the current ${label} code in the same style and language. Return the next useful code only if it is obvious, otherwise return the improved full file.`;
+      return `Continue the current ${label} code in the same style and language. Propose Search/Replace hunks for any edits.`;
     }
 
     return `Generate a complete, runnable solution in ${label} for the current task and return the full code in one fenced ${language} block.`;
@@ -837,7 +842,9 @@ export default function App() {
         {
           id: `assistant-action-${Date.now()}`,
           role: "assistant",
-          content: result.reply
+          content: result.reply,
+          diffTarget: result.diffTarget,
+          diffBaseContent: result.diffTarget ? editorValue : undefined
         }
       ]);
       pushOutputLogs([`[AI] ${action} reply received from ${result.model}`]);
@@ -977,7 +984,7 @@ export default function App() {
     if (action === "find") {
       const term = window.prompt("Find text", "");
       if (term) {
-        window.find(term);
+        (window as Window & { find?: (text: string) => boolean }).find?.(term);
       }
     }
   }
@@ -1383,13 +1390,17 @@ export default function App() {
                   onSave={saveFile}
                   onRun={runActiveFile}
                   onLanguageChange={handleLanguageChange}
-                  diffMode={Boolean(diffPreview)}
-                  originalValue={diffPreview?.originalContent || editorValue}
-                  modifiedValue={diffPreview?.proposedContent || editorValue}
-                  diffStats={diffPreview?.stats}
-                  hunkCount={diffPreview?.hunkCount}
-                  onAcceptDiff={handleAcceptDiff}
-                  onRejectDiff={handleRejectDiff}
+                  diffMode={Boolean(visibleDiff)}
+                  originalValue={visibleDiff?.originalContent ?? editorValue}
+                  modifiedValue={visibleDiff?.proposedContent ?? editorValue}
+                  diffStats={visibleDiff?.stats}
+                  hunkCount={visibleDiff?.hunkCount}
+                  verification={visibleDiff?.verification}
+                  diffError={visibleDiff?.error}
+                  pendingDiffAction={visibleDiff?.pending}
+                  onVerifyDiff={() => void handleDiffAction("verify")}
+                  onAcceptDiff={() => void handleDiffAction("apply")}
+                  onRejectDiff={() => setDiffPreview(null)}
                 />
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-3 bg-ide-editor">

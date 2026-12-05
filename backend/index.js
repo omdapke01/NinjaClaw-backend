@@ -13,6 +13,10 @@ import { spawn } from "node:child_process";
 import { Server } from "socket.io";
 import { MongoClient } from "mongodb";
 import { v4 as uuid } from "uuid";
+import { createHash } from "node:crypto";
+import { applyDiffHunks, extractDiffHunks } from "./intelligence/diffEngine.js";
+import { projectGraphKey } from "./intelligence/dependencyGraph.js";
+import { fileRevision, isVerificationPath, verifyDiff } from "./intelligence/verifier.js";
 import { StyleService } from "./intelligence/styleService.js";
 import { contextOrchestrator } from "./intelligence/contextOrchestrator.js";
 import { scrubSecrets } from "./intelligence/secretScrubber.js";
@@ -628,7 +632,7 @@ async function callGemini(prompt, generationConfig = {}) {
 
   const { cachedContent, ...cleanGenConfig } = generationConfig;
   const requestBody = {
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    contents: [{ role: "user", parts: [{ text: scrubSecrets(prompt) }] }],
     generationConfig: { temperature: 0.4, topP: 0.9, maxOutputTokens: 4096, ...cleanGenConfig }
   };
   if (cachedContent) {
@@ -640,6 +644,7 @@ async function callGemini(prompt, generationConfig = {}) {
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(15000),
       body: JSON.stringify(requestBody)
     }
   );
@@ -652,7 +657,7 @@ async function callGemini(prompt, generationConfig = {}) {
   const text = payload?.candidates?.[0]?.content?.parts?.map((part) => part.text).filter(Boolean).join("\n").trim() || "No response returned by Gemini.";
   return { ok: true, text };
 }
-async function generateGeminiReply({ message, project, activeFilePath, activeFileContent, files, language, intent }) {
+async function generateGeminiReply({ message, project, activeFilePath, activeFileContent, language, intent }) {
   let styleProfile = null;
   if (styleService && project?.id) {
     try {
@@ -662,7 +667,7 @@ async function generateGeminiReply({ message, project, activeFilePath, activeFil
     }
   }
 
-  const { fullPrompt, staticPrefix } = contextOrchestrator.buildOrchestratedPrompt({
+  const { fullPrompt, staticPrefix, dynamicPrompt } = contextOrchestrator.buildOrchestratedPrompt({
     message,
     project,
     activeFilePath,
@@ -676,14 +681,17 @@ async function generateGeminiReply({ message, project, activeFilePath, activeFil
 
   // Context Caching lookup
   if (project?.id) {
+    const contextKey = projectGraphKey(project.ownerId, project.id);
     const cachedOptions = await contextOrchestrator.getContextCachedOptions({
-      projectId: project.id,
+      projectId: contextKey,
       staticPrefix,
       model: GEMINI_MODEL,
       apiKey: GEMINI_API_KEY
     });
     if (cachedOptions?.cachedContent) {
-      generationConfig.cachedContent = cachedOptions.cachedContent;
+      const cached = await callGemini(dynamicPrompt, { ...generationConfig, cachedContent: cachedOptions.cachedContent });
+      if (cached.ok) return cached;
+      contextOrchestrator.cacheManager.invalidateCache(contextKey);
     }
   }
 
@@ -842,6 +850,9 @@ app.post("/api/projects/:projectId/style-profile/reindex", authMiddleware, async
 app.get("/api/projects/:projectId/files", authMiddleware, async (request, response) => {
   const ownedProject = await getOwnedProject(request.params.projectId, request.user.sub);
   if (!ownedProject) return response.status(404).json({ message: "Project not found" });
+  void styleService?.hydrateProject(ownedProject.id, ownedProject.ownerId).catch((error) => {
+    console.error("[context hydration]", error.message);
+  });
   response.json({ files: await listProjectFiles(request.params.projectId) });
 });
 
@@ -854,7 +865,7 @@ app.get("/api/projects/:projectId/files/content", authMiddleware, async (request
 
   const fileDoc = await getFileDoc(request.params.projectId, request.user.sub, String(filePath));
   if (!fileDoc) return response.status(404).json({ message: "File not found" });
-  response.json({ content: fileDoc.content || "" });
+  response.json({ content: fileDoc.content || "", revision: fileRevision(fileDoc) });
 });
 
 app.post("/api/projects/:projectId/folders", authMiddleware, async (request, response) => {
@@ -882,6 +893,7 @@ app.patch("/api/projects/:projectId/entries/rename", authMiddleware, async (requ
       String(request.body.newPath || ""),
       request.body.type === "folder" ? "folder" : "file"
     );
+    void styleService?.indexProjectStyle(ownedProject.id, ownedProject.ownerId).catch(() => {});
     await emitProjectUpdate(request.user.sub, `Renamed ${request.body.oldPath} to ${updatedPath}`);
     response.json({ ok: true, path: updatedPath });
   } catch (error) {
@@ -906,6 +918,7 @@ app.post("/api/projects/:projectId/entries/delete", authMiddleware, async (reque
     }
 
     await emitProjectUpdate(request.user.sub, `Deleted ${request.body.path}`);
+    void styleService?.indexProjectStyle(ownedProject.id, ownedProject.ownerId).catch(() => {});
     response.json({ ok: true });
   } catch (error) {
     response.status(400).json({ message: error instanceof Error ? error.message : "Unable to delete entry" });
@@ -925,7 +938,8 @@ app.post("/api/projects/:projectId/files", authMiddleware, async (request, respo
   await filesCollection.updateOne(
     { projectId: request.params.projectId, path: normalizedPath },
     {
-      $set: { ownerId: request.user.sub, name: path.posix.basename(normalizedPath), path: normalizedPath, content, language: inferRuntime(normalizedPath), updatedAt: now },
+      $set: { ownerId: request.user.sub, name: path.posix.basename(normalizedPath), path: normalizedPath, content,
+        language: inferRuntime(normalizedPath), updatedAt: now, revisionId: uuid() },
       $setOnInsert: { id: uuid(), projectId: request.params.projectId, createdAt: now }
     },
     { upsert: true }
@@ -951,7 +965,7 @@ app.put("/api/projects/:projectId/files", authMiddleware, async (request, respon
 
   await filesCollection.updateOne(
     { projectId: request.params.projectId, ownerId: request.user.sub, path: normalizedPath },
-    { $set: { content: content ?? "", language: inferRuntime(normalizedPath), updatedAt: new Date().toISOString() } }
+    { $set: { content: content ?? "", language: inferRuntime(normalizedPath), updatedAt: new Date().toISOString(), revisionId: uuid() } }
   );
 
   await emitProjectUpdate(request.user.sub, `Saved ${normalizedPath}`);
@@ -1045,11 +1059,16 @@ app.post("/api/ai/chat", authMiddleware, async (request, response) => {
   if (!message || !String(message).trim()) return response.status(400).json({ message: "Chat message is required" });
 
   let project = null;
-  let files = [];
+  let diffTarget = null;
   if (projectId) {
     project = await getOwnedProject(projectId, request.user.sub);
     if (!project) return response.status(404).json({ message: "Project not found" });
-    files = await listProjectFiles(projectId);
+    if (isVerificationPath(activeFilePath)) {
+      const file = await getFileDoc(projectId, request.user.sub, activeFilePath);
+      if (file && (file.content ?? "") === activeFileContent) {
+        diffTarget = { projectId, filePath: activeFilePath, baseRevision: fileRevision(file) };
+      }
+    }
   }
 
   const aiResult = await generateGeminiReply({
@@ -1057,13 +1076,80 @@ app.post("/api/ai/chat", authMiddleware, async (request, response) => {
     project,
     activeFilePath: activeFilePath ? String(activeFilePath) : "",
     activeFileContent: activeFileContent ? String(activeFileContent) : "",
-    files,
     language: language ? String(language) : "",
     intent: intent ? String(intent) : ""
   });
 
   if (!aiResult.ok) return response.status(aiResult.status || 500).json({ message: aiResult.message });
-  response.json({ ok: true, reply: aiResult.text, model: GEMINI_MODEL });
+  response.json({ ok: true, reply: aiResult.text, model: GEMINI_MODEL, diffTarget });
+});
+
+async function loadDiff(request, response) {
+  const { projectId, filePath, baseRevision, patch } = request.body ?? {};
+  if (typeof projectId !== "string" || !isVerificationPath(filePath) ||
+      typeof baseRevision !== "string" || !/^[a-f0-9]{64}$/.test(baseRevision) || typeof patch !== "string") {
+    response.status(400).json({ message: "A project, file, base revision, and single-file patch are required." });
+    return null;
+  }
+  const project = await getOwnedProject(projectId, request.user.sub);
+  const file = project && await getFileDoc(projectId, request.user.sub, filePath);
+  if (!file) {
+    response.status(404).json({ message: "File not found." });
+    return null;
+  }
+  if (fileRevision(file) !== baseRevision) {
+    response.status(409).json({ message: "The file changed. Reopen it and request a new diff." });
+    return null;
+  }
+  const { hunks, hasDiff } = extractDiffHunks(patch);
+  const result = hasDiff && hunks.length <= 50 && applyDiffHunks(file.content ?? "", hunks);
+  if (!result || !result.ok) {
+    response.status(422).json({ message: result?.error || "Provide a valid single-file patch with up to 50 hunks." });
+    return null;
+  }
+  return { projectId, filePath, baseRevision, file, patchedContent: result.patchedContent };
+}
+
+app.post("/api/ai/verify-diff", authMiddleware, async (request, response) => {
+  const diff = await loadDiff(request, response);
+  if (!diff) return;
+  const { projectId, filePath, file, baseRevision, patchedContent } = diff;
+  const files = filesCollection.find({ projectId, ownerId: request.user.sub }, {
+    projection: { _id: 0, path: 1, content: 1 }
+  });
+  let verification;
+  try {
+    verification = await verifyDiff({ files, filePath, patchedContent });
+  } finally {
+    await files.close();
+  }
+  const latestFile = await getFileDoc(projectId, request.user.sub, filePath);
+  if (!latestFile || fileRevision(latestFile) !== fileRevision(file)) {
+    return response.status(409).json({ message: "The file changed during verification. Request a new diff." });
+  }
+  response.json({
+    ...verification, projectId, filePath, baseRevision,
+    patchHash: createHash("sha256").update(patchedContent).digest("hex")
+  });
+});
+
+app.post("/api/ai/apply-diff", authMiddleware, async (request, response) => {
+  const diff = await loadDiff(request, response);
+  if (!diff) return;
+  const { projectId, filePath, file, patchedContent } = diff;
+  const { matchedCount } = await filesCollection.updateOne(
+    {
+      projectId, ownerId: request.user.sub, path: filePath, id: file.id,
+      revisionId: file.revisionId ?? null, updatedAt: file.updatedAt ?? null, content: file.content ?? null
+    },
+    { $set: { content: patchedContent, updatedAt: new Date().toISOString(), revisionId: uuid() } }
+  );
+  if (!matchedCount) {
+    return response.status(409).json({ message: "The file changed. Reopen it and request a new diff." });
+  }
+  await emitProjectUpdate(request.user.sub, `Saved ${filePath}`);
+  void styleService?.indexProjectStyle(projectId, request.user.sub).catch(() => {});
+  response.json({ content: patchedContent });
 });
 
 app.post("/api/ai/suggest", authMiddleware, async (request, response) => {
@@ -1100,14 +1186,13 @@ async function startServer() {
     projectsCollection,
     filesCollection,
     io,
-    tempRootDir,
     geminiApiKey: GEMINI_API_KEY,
     geminiModel: GEMINI_MODEL
   });
   await migrateLegacyStorageIfNeeded();
   server.listen(PORT, () => {
     console.log(`NinjaClaw backend listening on http://localhost:${PORT}`);
-    console.log(`MongoDB connected: ${MONGODB_URI}/${MONGODB_DB_NAME}`);
+    console.log(`MongoDB database ready: ${MONGODB_DB_NAME}`);
   });
 }
 
