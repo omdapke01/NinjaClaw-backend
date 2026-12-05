@@ -71,15 +71,17 @@ export function Sidebar(props: SidebarProps) {
             >
               <button className="w-full text-left" onClick={() => props.onChooseProject(project)}>
                 <div className="text-sm font-medium text-foreground">{project.name}</div>
-                <div className="mt-1 text-xs text-muted-foreground">{project.description || "Local workspace"}</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {project.workspaceRole && project.workspaceRole !== "owner" ? `Shared · ${project.workspaceRole}` : project.description || "My workspace"}
+                </div>
               </button>
-              <button
+              {(!project.workspaceRole || project.workspaceRole === "owner") && <button
                 className="mt-2 inline-flex items-center gap-1 text-xs text-muted-foreground transition hover:text-foreground"
                 onClick={() => props.onDeleteProject(project.id)}
               >
                 <Trash2 size={12} />
                 Delete
-              </button>
+              </button>}
             </div>
           ))}
         </div>
@@ -87,7 +89,7 @@ export function Sidebar(props: SidebarProps) {
 
       <div className="flex items-center justify-between px-3 py-3">
         <p className="text-[11px] uppercase tracking-[0.24em] text-muted-foreground">Files</p>
-        <div className="flex items-center gap-2">
+        {props.activeProject?.workspaceRole !== "viewer" && <div className="flex items-center gap-2">
           <button
             className="rounded-md border border-ide-border bg-secondary px-2 py-1 text-xs text-secondary-foreground transition hover:bg-ide-sidebar-hover"
             onClick={props.onCreateFolder}
@@ -101,7 +103,7 @@ export function Sidebar(props: SidebarProps) {
           >
             New File
           </button>
-        </div>
+        </div>}
       </div>
 
       <div className="flex-1 overflow-auto px-2 pb-3">

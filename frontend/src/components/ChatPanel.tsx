@@ -9,6 +9,7 @@ type ChatPanelProps = {
   onAction: (action: AiAction) => Promise<void> | void;
   onApplyCode: (action: CodeApplyAction, payload: { language: string; code: string }) => Promise<void> | void;
   onPreviewDiff?: (message: ChatMessage) => void;
+  onMultiFile?: () => void;
   isGenerating: boolean;
   activeLanguageLabel: string;
   activeFile: string | null;
@@ -31,6 +32,7 @@ export function ChatPanel({
   onAction,
   onApplyCode,
   onPreviewDiff,
+  onMultiFile,
   isGenerating,
   activeLanguageLabel,
   activeFile,
@@ -76,6 +78,13 @@ export function ChatPanel({
         </button>
       </div>
 
+      {onMultiFile && (
+        <div className="border-b border-ide-border px-4 py-2">
+          <button onClick={onMultiFile} className="rounded border border-ide-border px-2 py-1 text-xs text-primary">
+            Multi-file changes
+          </button>
+        </div>
+      )}
       {showStyleDetails ? (
         <div className="border-b border-ide-border bg-zinc-950/70 p-3 text-xs animate-slide-down">
           <div className="mb-2 flex items-center justify-between">

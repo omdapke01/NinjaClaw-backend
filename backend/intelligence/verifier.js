@@ -23,9 +23,11 @@ function unavailable(diagnostics) {
   return { status: "unavailable", diagnostics };
 }
 
-export async function verifyDiff({ files, filePath, patchedContent, image = process.env.DIFF_VERIFIER_IMAGE }) {
-  const extension = path.posix.extname(filePath);
-  if (![".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"].includes(extension)) {
+export async function verifyDiff({ files, filePath, patchedContent, patches, image = process.env.DIFF_VERIFIER_IMAGE }) {
+  const replacements = patches ?? new Map([[filePath, patchedContent]]);
+  const filePaths = [...replacements.keys()];
+  const supported = [".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"];
+  if (filePaths.some((target) => !supported.includes(path.posix.extname(target)))) {
     return unavailable("Verification supports JavaScript and TypeScript files.");
   }
   if (!image) return unavailable("The isolated verifier is not configured.");
@@ -37,7 +39,7 @@ export async function verifyDiff({ files, filePath, patchedContent, image = proc
     if (!isVerificationPath(file.path)) continue;
     const entry = {
       path: file.path,
-      content: file.path === filePath ? patchedContent : typeof file.content === "string" ? file.content : ""
+      content: replacements.get(file.path) ?? (typeof file.content === "string" ? file.content : "")
     };
     snapshotBytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
     if (snapshot.length >= 1500 || snapshotBytes > maxSnapshotBytes) {
@@ -45,9 +47,10 @@ export async function verifyDiff({ files, filePath, patchedContent, image = proc
     }
     snapshot.push(entry);
   }
-  if (!snapshot.some((file) => file.path === filePath)) return unavailable("The target was missing from the workspace snapshot.");
+  const snapshotPaths = new Set(snapshot.map((file) => file.path));
+  if (filePaths.some((target) => !snapshotPaths.has(target))) return unavailable("A target was missing from the workspace snapshot.");
   if (activeChecks >= 2) return unavailable("The verifier is busy. Try again shortly.");
-  const payload = JSON.stringify({ files: snapshot, filePath });
+  const payload = JSON.stringify({ files: snapshot, filePaths, ...(filePaths.length === 1 ? { filePath: filePaths[0] } : {}) });
 
   const container = `ninjaclaw-verify-${randomUUID()}`;
   activeChecks++;

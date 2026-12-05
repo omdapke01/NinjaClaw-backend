@@ -19,6 +19,15 @@ export type Project = {
   name: string;
   description?: string;
   createdAt?: string;
+  workspaceRole?: "owner" | WorkspaceRole;
+};
+
+export type WorkspaceRole = "editor" | "viewer";
+export type WorkspaceMember = { userId: string; email: string; role: WorkspaceRole };
+export type WorkspaceKeyStatus = { configured: boolean; updatedAt: string | null; vaultAvailable: boolean };
+export type WorkspaceAuditEvent = {
+  _id: string; actorId?: string; action: string; model?: string; status?: string; createdAt: string;
+  files?: Array<{ fileId: string; from: string; to: string }>;
 };
 
 export type User = {
@@ -37,6 +46,10 @@ export type ChatMessage = {
 
 export type DiffTarget = { projectId: string; filePath: string; baseRevision: string };
 export type DiffRequest = DiffTarget & { patch: string };
+export type ChangeSetInput = { projectId: string; changes: Array<Omit<DiffRequest, "projectId">> };
+export type ProposedChange = Omit<DiffRequest, "projectId"> & {
+  originalContent: string; proposedContent: string; stats: { added: number; removed: number };
+};
 export type DiffVerification = DiffTarget & {
   status: "passed" | "failed" | "unavailable";
   diagnostics: string;

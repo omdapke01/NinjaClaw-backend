@@ -11,12 +11,11 @@ function sha256(content = "") {
 }
 
 export class StyleService {
-  constructor({ projectsCollection, filesCollection, io, geminiApiKey, geminiModel }) {
+  constructor({ projectsCollection, filesCollection, io, generateStyle }) {
     this.projectsCollection = projectsCollection;
     this.filesCollection = filesCollection;
     this.io = io;
-    this.geminiApiKey = geminiApiKey;
-    this.geminiModel = geminiModel;
+    this.generateStyle = generateStyle;
     // In-memory cache of AST nodes per project: projectId -> Map(filePath -> astResult)
     this.projectAstCache = new Map();
     this.projectJobs = new Map();
@@ -169,8 +168,7 @@ export class StyleService {
         configFacts,
         sampledFiles,
         allNodes,
-        apiKey: this.geminiApiKey,
-        model: this.geminiModel
+        generate: this.generateStyle && ((prompt, config) => this.generateStyle({ projectId, ownerId, prompt, config }))
       });
 
       const updatedProfile = {

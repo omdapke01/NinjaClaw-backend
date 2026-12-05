@@ -6,48 +6,71 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const workspace = "/workspace";
 const result = (status, diagnostics) => console.log(JSON.stringify({ status, diagnostics }));
+const compiler = "/opt/verifier/node_modules/typescript/bin/tsc";
+const resolve = (relativePath) => {
+  const absolutePath = path.resolve(workspace, relativePath);
+  if (!absolutePath.startsWith(workspace + "/")) throw new Error("Invalid snapshot path");
+  return absolutePath;
+};
+
+function nearestConfig(filePath, configPaths) {
+  for (let directory = path.posix.dirname(filePath); ; directory = path.posix.dirname(directory)) {
+    const config = path.posix.join(directory, "tsconfig.json");
+    if (configPaths.has(config)) return resolve(config);
+    if (directory === ".") return null;
+  }
+}
+
+async function check(filePaths, snapshotPaths) {
+  const checkedConfigs = new Map();
+  const compilerArgs = [compiler, "--noEmit", "--noCheck", "false", "--pretty", "false"];
+  const runCheck = (args) => run(process.execPath, args, { cwd: workspace, timeout: 10000, maxBuffer: 512 * 1024 });
+  const uncovered = [];
+  const standaloneTypeScript = [];
+  for (const filePath of filePaths) {
+    const target = resolve(filePath);
+    if (!/\.(?:ts|tsx|mts|cts)$/.test(filePath)) {
+      await runCheck(["--check", target]);
+      continue;
+    }
+    const config = nearestConfig(filePath, snapshotPaths);
+    if (!config) {
+      standaloneTypeScript.push(target);
+      continue;
+    }
+    if (!checkedConfigs.has(config)) {
+      const { stdout } = await runCheck([...compilerArgs, "--project", config, "--listFiles"]);
+      checkedConfigs.set(config, new Set(stdout.split(/\r?\n/)));
+    }
+    if (!checkedConfigs.get(config).has(target)) uncovered.push(filePath);
+  }
+  if (standaloneTypeScript.length) {
+    await runCheck([...compilerArgs, "--strict", "--target", "ES2022", "--module", "NodeNext", "--jsx", "preserve",
+      ...standaloneTypeScript]);
+  }
+  return uncovered;
+}
 
 try {
   let input = "";
   for await (const chunk of process.stdin.setEncoding("utf8")) input += chunk;
-  const { files, filePath } = JSON.parse(input);
-  const resolve = (relativePath) => {
-    const absolutePath = path.resolve(workspace, relativePath);
-    if (!absolutePath.startsWith(workspace + "/")) throw new Error("Invalid snapshot path");
-    return absolutePath;
-  };
+  const { files, filePath, filePaths = [filePath] } = JSON.parse(input);
   for (const file of files) {
     const destination = resolve(file.path);
     await mkdir(path.dirname(destination), { recursive: true });
     await writeFile(destination, file.content, { flag: "wx" });
   }
 
-  const target = resolve(filePath);
-  const isTypeScript = /\.(?:ts|tsx|mts|cts)$/.test(filePath);
-  const configPaths = new Set(files.map((file) => file.path));
-  let config = path.posix.dirname(filePath);
-  while (config !== "." && !configPaths.has(`${config}/tsconfig.json`)) config = path.posix.dirname(config);
-  const configPath = config === "." ? "tsconfig.json" : `${config}/tsconfig.json`;
-  const args = isTypeScript
-    ? ["/opt/verifier/node_modules/typescript/bin/tsc", "--noEmit", "--noCheck", "false", "--pretty", "false",
-        ...(configPaths.has(configPath)
-          ? ["--project", resolve(configPath), "--listFiles"]
-          : ["--strict", "--target", "ES2022", "--module", "NodeNext", "--jsx", "preserve", target])]
-    : ["--check", target];
-
   try {
-    const { stdout } = await run(process.execPath, args, { cwd: workspace, timeout: 10000, maxBuffer: 512 * 1024 });
-    if (isTypeScript && configPaths.has(configPath) && !stdout.split(/\r?\n/).includes(target)) {
-      result("unavailable", "The TypeScript project configuration does not include this file.");
-    } else {
-      result("passed", isTypeScript ? "TypeScript type check passed." : "JavaScript syntax check passed.");
-    }
+    const uncovered = await check(filePaths, new Set(files.map((file) => file.path)));
+    if (uncovered.length) result("unavailable", `TypeScript configuration excludes: ${uncovered.join(", ")}`);
+    else result("passed", filePaths.length === 1 ? "Static check passed." : `Static checks passed for ${filePaths.length} files.`);
   } catch (error) {
     if (error.killed || typeof error.code !== "number") {
       result("unavailable", "The checker exceeded its time or output limit.");
     } else {
-      const diagnostics = [error.stderr, error.stdout]
-        .filter(Boolean).join("\n").split(/\r?\n/).filter((line) => !line.startsWith("/")).join("\n").trim();
+      const diagnostics = [error.stderr, error.stdout].filter(Boolean).join("\n").split(/\r?\n/)
+        .filter((line) => !line.startsWith("/") || line.includes(":")).join("\n").trim();
       result("failed", diagnostics.slice(0, 3500) || "The static check failed.");
     }
   }

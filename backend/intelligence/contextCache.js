@@ -9,10 +9,10 @@ export class GeminiContextCacheManager {
     this.cacheRegistry = new Map(); // projectId -> { cacheName, expiresAt, contentHash }
   }
 
-  async getOrCreateCache({ projectId, staticPrefix, model, apiKey, ttlMinutes = 60 }) {
+  async getOrCreateCache({ projectId, staticPrefix, model, apiKey, credentialRevision, createCache, ttlMinutes = 60 }) {
     if (!apiKey || !projectId || !staticPrefix) return null;
 
-    const currentHash = sha256(staticPrefix);
+    const currentHash = sha256(JSON.stringify([model, credentialRevision, staticPrefix]));
     const existing = this.cacheRegistry.get(projectId);
     const now = Date.now();
 
@@ -26,19 +26,19 @@ export class GeminiContextCacheManager {
       const normalizedModel = model.startsWith("models/") ? model : `models/${model}`;
       const ttlSeconds = `${ttlMinutes * 60}s`;
 
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/cachedContents?key=${encodeURIComponent(apiKey)}`,
+      const response = await createCache(() => fetch(
+        "https://generativelanguage.googleapis.com/v1beta/cachedContents",
         {
           method: "POST",
           signal: AbortSignal.timeout(4000),
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           body: JSON.stringify({
             model: normalizedModel,
             contents: [{ role: "user", parts: [{ text: staticPrefix }] }],
             ttl: ttlSeconds
           })
         }
-      );
+      ));
 
       const payload = await response.json();
       if (!response.ok) {

@@ -11,6 +11,8 @@ import { EditorTabs } from "./components/EditorTabs";
 import { LandingPage } from "./components/LandingPage";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
+import { WorkspaceSettings } from "./components/WorkspaceSettings";
+import { ChangeSetReview } from "./components/ChangeSetReview";
 import {
   createDefaultDemoState,
   demoFileKey,
@@ -75,6 +77,9 @@ export default function App() {
   const [openMenu, setOpenMenu] = useState<"file" | "edit" | null>(null);
   const [resizingAiPanel, setResizingAiPanel] = useState(false);
   const [styleProfile, setStyleProfile] = useState<StyleProfile | null>(null);
+  const [showWorkspaceSettings, setShowWorkspaceSettings] = useState(false);
+  const [changeSetProject, setChangeSetProject] = useState<string | null>(null);
+  const navigation = useRef(0);
   const [isIndexingStyle, setIsIndexingStyle] = useState(false);
   const [diffPreview, setDiffPreview] = useState<{
     request: DiffRequest;
@@ -91,6 +96,8 @@ export default function App() {
   currentEditor.current = { projectId: activeProject?.id, filePath: activeFile, content: editorValue };
   const visibleDiff = diffPreview && diffPreview.request.projectId === activeProject?.id &&
     diffPreview.request.filePath === activeFile && diffPreview.originalContent === editorValue ? diffPreview : null;
+  const readOnly = activeProject?.workspaceRole === "viewer";
+  const canRun = !activeProject?.workspaceRole || activeProject.workspaceRole === "owner";
 
   const activeLanguageLabel = useMemo(() => getLanguageMeta(language).label, [language]);
 
@@ -177,7 +184,7 @@ export default function App() {
     socket.on("project:updated", async (event: { message: string }) => {
       pushTerminalLogs([`[Sync] ${event.message}`], 24, false);
       await loadProjects(token);
-      if (activeProject) {
+      if (activeProject && currentEditor.current.projectId === activeProject.id) {
         await loadFiles(token, activeProject, activeFile || undefined);
       }
     });
@@ -252,7 +259,6 @@ export default function App() {
 
     if (result.projects.length > 0 && !activeProject) {
       const first = result.projects[0];
-      setActiveProject(first);
       await loadFiles(activeToken, first, activeFile || undefined);
     }
   }
@@ -278,7 +284,18 @@ export default function App() {
       return;
     }
 
+    const turn = ++navigation.current;
     const result = await api.getProjectFiles(activeToken, project.id);
+    if (turn !== navigation.current) return;
+    if (currentEditor.current.projectId !== project.id) {
+      setOpenFiles([]);
+      setChatMessages(initialChat);
+      setDiffPreview(null);
+      setStyleProfile(null);
+      setActiveFile("");
+      setActiveRunSessionId(null);
+      setChangeSetProject(null);
+    }
     setFiles(result.files);
     setActiveProject(project);
     const fileEntries = result.files.filter((file) => file.type !== "folder");
@@ -307,7 +324,9 @@ export default function App() {
       return;
     }
 
+    const turn = ++navigation.current;
     const result = await api.getFileContent(activeToken, projectId, filePath);
+    if (turn !== navigation.current) return;
     setDiffPreview((current) => current?.request.projectId === projectId && current.request.filePath === filePath &&
       current.request.baseRevision !== result.revision
       ? { ...current, verification: undefined, error: "The file changed. Request a new diff." }
@@ -548,6 +567,7 @@ export default function App() {
   }
 
   async function saveFile() {
+    if (readOnly) return;
     if (!activeProject || !activeFile) return;
 
     if (demoMode) {
@@ -569,6 +589,7 @@ export default function App() {
   }
 
   async function runActiveFile() {
+    if (!canRun) return;
     if (!activeProject || !activeFile) return;
 
     try {
@@ -643,12 +664,14 @@ export default function App() {
 
     const result = await api.deleteProject(token, projectId);
     setProjects(result.projects);
+    if (currentEditor.current.projectId !== projectId) return;
     const nextProject = result.projects[0] ?? null;
-    setActiveProject(nextProject);
-    setOpenFiles([]);
     if (nextProject) {
       await loadFiles(token, nextProject, activeFile || undefined);
     } else {
+      ++navigation.current;
+      setActiveProject(null);
+      setOpenFiles([]);
       setFiles([]);
       setActiveFile("");
       setEditorValue("// Create a new project to continue.");
@@ -725,6 +748,7 @@ export default function App() {
     }
   }
   async function handleChatSend(content: string) {
+    if (readOnly) return;
     setChatMessages((current) => [...current, { id: `user-${Date.now()}`, role: "user", content }]);
     setIsGenerating(true);
 
@@ -754,6 +778,7 @@ export default function App() {
         intent: "chat"
       });
 
+      if (currentEditor.current.projectId !== activeProject?.id) return;
       setChatMessages((current) => [
         ...current,
         {
@@ -766,6 +791,7 @@ export default function App() {
       ]);
       pushOutputLogs([`[AI] Reply received from ${result.model}`]);
     } catch (requestError) {
+      if (currentEditor.current.projectId !== activeProject?.id) return;
       const message = requestError instanceof Error ? requestError.message : "AI request failed";
       setChatMessages((current) => [
         ...current,
@@ -800,6 +826,7 @@ export default function App() {
   }
 
   async function handleAiAction(action: AiAction) {
+    if (readOnly) return;
     const content = actionPrompt(action);
     setChatMessages((current) => [
       ...current,
@@ -837,6 +864,7 @@ export default function App() {
         intent: action
       });
 
+      if (currentEditor.current.projectId !== activeProject?.id) return;
       setChatMessages((current) => [
         ...current,
         {
@@ -849,6 +877,7 @@ export default function App() {
       ]);
       pushOutputLogs([`[AI] ${action} reply received from ${result.model}`]);
     } catch (requestError) {
+      if (currentEditor.current.projectId !== activeProject?.id) return;
       const message = requestError instanceof Error ? requestError.message : "AI action failed";
       setChatMessages((current) => [
         ...current,
@@ -865,7 +894,7 @@ export default function App() {
   }
 
   async function applyCodeFromAi(action: CodeApplyAction, payload: { language: string; code: string }) {
-    if (!activeProject) return;
+    if (!activeProject || readOnly) return;
 
     if (action === "replace") {
       if (!activeFile) return;
@@ -990,6 +1019,7 @@ export default function App() {
   }
 
   async function handleTerminalCommand(command: string) {
+    if (!canRun) return;
     if (!activeProject) return;
 
     if (demoMode) {
@@ -1310,6 +1340,10 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1">
+            {!demoMode && token && (
+              <button className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-secondary"
+                onClick={() => setShowWorkspaceSettings(true)}>Workspace settings</button>
+            )}
             <button
               onClick={() => setSidebarVisible((current) => !current)}
               className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-secondary"
@@ -1380,8 +1414,11 @@ export default function App() {
             <div className="min-h-0 flex-1">
               {activeFile ? (
                 <Editor
+                  key={`${activeProject?.id}:${activeFile}`}
                   filePath={activeFile}
                   language={language}
+                  readOnly={readOnly}
+                  canRun={canRun}
                   value={editorValue}
                   onChange={(value) => {
                     setEditorValue(value);
@@ -1432,7 +1469,7 @@ export default function App() {
             />
           </section>
 
-          {aiPanelVisible ? (
+          {aiPanelVisible && !readOnly ? (
             <>
               <button
                 onMouseDown={() => setResizingAiPanel(true)}
@@ -1454,6 +1491,7 @@ export default function App() {
                 onReindexStyle={handleReindexStyle}
                 isIndexingStyle={isIndexingStyle}
                 onPreviewDiff={handlePreviewDiff}
+                onMultiFile={!demoMode && activeProject ? () => setChangeSetProject(activeProject.id) : undefined}
               />
               </div>
             </>
@@ -1461,6 +1499,18 @@ export default function App() {
         </div>
 
         <StatusBar activeFile={activeFile || null} language={activeLanguageLabel} />
+        {showWorkspaceSettings && !demoMode && token && (
+          <WorkspaceSettings token={token} onClose={() => setShowWorkspaceSettings(false)} />
+        )}
+        {changeSetProject && activeProject?.id === changeSetProject && !readOnly && (
+          <ChangeSetReview key={changeSetProject} token={token} project={activeProject} files={files} activeFile={activeFile}
+            onClose={() => setChangeSetProject(null)}
+            onApplied={async () => {
+              if (currentEditor.current.projectId === activeProject.id) {
+                await loadFiles(token, activeProject, currentEditor.current.filePath || undefined);
+              }
+            }} />
+        )}
       </div>
     </main>
   );

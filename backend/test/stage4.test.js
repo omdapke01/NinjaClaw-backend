@@ -99,3 +99,18 @@ test("isolated checker verifies JavaScript and TypeScript snapshots", {
     assert.equal(files[0].content, invalid);
   }
 });
+
+test("isolated checker verifies related changes in one workspace snapshot", {
+  skip: !process.env.DIFF_VERIFIER_IMAGE
+}, async () => {
+  const files = [
+    { path: "value.ts", content: "export const value = 1;" },
+    { path: "consumer.ts", content: 'import { value } from "./value.js"; export const next: number = value;' }
+  ];
+  const value = ["value.ts", 'export const value = "ready";'];
+  const consumer = ["consumer.ts", 'import { value } from "./value.js"; export const next: string = value;'];
+  const together = await verifyDiff({ files, patches: new Map([value, consumer]) });
+  assert.equal(together.status, "passed", together.diagnostics);
+  const alone = await verifyDiff({ files, patches: new Map([consumer]) });
+  assert.equal(alone.status, "failed", alone.diagnostics);
+});

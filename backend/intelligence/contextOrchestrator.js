@@ -136,13 +136,15 @@ export class ContextOrchestrator {
     };
   }
 
-  async getContextCachedOptions({ projectId, staticPrefix, model, apiKey }) {
+  async getContextCachedOptions({ projectId, staticPrefix, model, apiKey, credentialRevision, createCache }) {
     if (!projectId || !staticPrefix || !apiKey) return null;
     const cacheName = await this.cacheManager.getOrCreateCache({
       projectId,
       staticPrefix,
       model,
       apiKey,
+      credentialRevision,
+      createCache,
       ttlMinutes: 60
     });
     return cacheName ? { cachedContent: cacheName } : null;

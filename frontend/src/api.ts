@@ -1,4 +1,5 @@
-import type { DiffRequest, DiffTarget, DiffVerification, FlatFile, Project, User } from "./types";
+import type { ChangeSetInput, DiffRequest, DiffTarget, DiffVerification, FlatFile, Project, ProposedChange, User,
+  WorkspaceAuditEvent, WorkspaceKeyStatus, WorkspaceMember, WorkspaceRole } from "./types";
 
 const headers = (token?: string) => ({
   "Content-Type": "application/json",
@@ -17,6 +18,34 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  getWorkspaceSettings: (token: string) =>
+    request<{ accountId: string; key: WorkspaceKeyStatus; members: WorkspaceMember[] }>("/api/workspace/settings", { headers: headers(token) }),
+  getWorkspaceAudit: (token: string) =>
+    request<{ events: WorkspaceAuditEvent[] }>("/api/workspace/audit", { headers: headers(token) }),
+  setWorkspaceKey: (token: string, apiKey: string) =>
+    request<WorkspaceKeyStatus>("/api/workspace/gemini-key", {
+      method: "PUT", headers: headers(token), body: JSON.stringify({ apiKey })
+    }),
+  revokeWorkspaceKey: (token: string) =>
+    request<WorkspaceKeyStatus>("/api/workspace/gemini-key", { method: "DELETE", headers: headers(token) }),
+  setWorkspaceMember: (token: string, accountId: string, role: WorkspaceRole) =>
+    request<{ ok: boolean }>("/api/workspace/members", {
+      method: "PUT", headers: headers(token), body: JSON.stringify({ accountId, role })
+    }),
+  removeWorkspaceMember: (token: string, userId: string) =>
+    request<{ ok: boolean }>(`/api/workspace/members/${encodeURIComponent(userId)}`, { method: "DELETE", headers: headers(token) }),
+  proposeChanges: (token: string, body: { projectId: string; paths: string[]; message: string }) =>
+    request<{ projectId: string; changes: ProposedChange[] }>("/api/ai/propose-changes", {
+      method: "POST", headers: headers(token), body: JSON.stringify(body)
+    }),
+  verifyChanges: (token: string, body: ChangeSetInput) =>
+    request<Pick<DiffVerification, "status" | "diagnostics">>("/api/ai/verify-changes", {
+      method: "POST", headers: headers(token), body: JSON.stringify(body)
+    }),
+  applyChanges: (token: string, body: ChangeSetInput) =>
+    request<{ ok: boolean }>("/api/ai/apply-changes", {
+      method: "POST", headers: headers(token), body: JSON.stringify(body)
+    }),
   register: (body: { name: string; email: string; password: string }) =>
     request<{ token: string; user: User }>("/api/auth/register", {
       method: "POST",

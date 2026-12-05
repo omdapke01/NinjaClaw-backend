@@ -9,6 +9,8 @@ type EditorProps = {
   filePath: string;
   language: LanguageOption;
   value: string;
+  readOnly?: boolean;
+  canRun?: boolean;
   onChange: (value: string) => void;
   onCursorContextChange: (context: EditorCursorContext) => void;
   onSave: () => Promise<void> | void;
@@ -127,6 +129,7 @@ export function Editor(props: EditorProps) {
             <div className="rounded-md bg-secondary px-3 py-1 text-sm text-foreground">{props.filePath || "untitled"}</div>
             <select
               value={props.language}
+              disabled={props.readOnly}
               onChange={(event) => props.onLanguageChange(event.target.value as LanguageOption)}
               className="rounded-md border border-ide-border bg-ide-sidebar px-3 py-1.5 text-sm text-foreground outline-none"
             >
@@ -138,17 +141,17 @@ export function Editor(props: EditorProps) {
             </select>
           </div>
           <div className="flex items-center gap-2">
-            <button
+            {props.canRun !== false && <button
               className="inline-flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white transition hover:bg-emerald-500"
               onClick={props.onRun}
             >
               <Play size={14} />
               Run
-            </button>
-            <button className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground transition hover:bg-primary/90" onClick={props.onSave}>
+            </button>}
+            {!props.readOnly && <button className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground transition hover:bg-primary/90" onClick={props.onSave}>
               <Save size={14} />
               Save
-            </button>
+            </button>}
           </div>
         </div>
       )}
@@ -188,6 +191,7 @@ export function Editor(props: EditorProps) {
             value={props.value}
             onChange={(value) => props.onChange(value ?? "")}
             options={{
+              readOnly: props.readOnly,
               minimap: { enabled: false },
               lineNumbers: "on",
               quickSuggestions: true,

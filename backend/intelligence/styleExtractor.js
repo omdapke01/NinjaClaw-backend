@@ -1,5 +1,3 @@
-import { scrubSecrets } from "./secretScrubber.js";
-
 // Style Profile Extractor
 const STYLE_PROFILE_SCHEMA = {
   type: "object",
@@ -106,22 +104,7 @@ function generateDeterministicFallback(configFacts, sampledFiles) {
   };
 }
 
-export async function extractStyleProfile({ configFacts, sampledFiles, allNodes, apiKey, model = "gemini-2.5-flash" }) {
-  // If no API key is set, use deterministic analysis
-  if (!apiKey) {
-    const fallback = generateDeterministicFallback(configFacts, sampledFiles);
-    const exemplars = findGoldenExemplars(fallback.recommendedExemplarSymbols, allNodes);
-    return {
-      conventions: {
-        oopAndPatterns: fallback.oopAndPatterns,
-        errorHandling: fallback.errorHandling,
-        edgeCasesAndGuards: fallback.edgeCasesAndGuards,
-        namingAndTypes: fallback.namingAndTypes
-      },
-      exemplars
-    };
-  }
-
+export async function extractStyleProfile({ configFacts, sampledFiles, allNodes, generate }) {
   // Build compact AST summaries payload
   const astSummariesForPrompt = sampledFiles.map((f) => ({
     filePath: f.filePath,
@@ -150,70 +133,25 @@ export async function extractStyleProfile({ configFacts, sampledFiles, allNodes,
     "Return your response strictly adhering to the JSON schema."
   ].join("\n");
 
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: scrubSecrets(prompt) }] }],
-          generationConfig: {
-            temperature: 0.1,
-            topP: 0.8,
-            maxOutputTokens: 3000,
-            responseMimeType: "application/json",
-            responseSchema: STYLE_PROFILE_SCHEMA
-          }
-        })
-      }
-    );
-
-    const payload = await response.json();
-    if (!response.ok) {
-      console.warn("[styleExtractor] Gemini structured call failed, using deterministic fallback:", payload?.error?.message);
-      const fallback = generateDeterministicFallback(configFacts, sampledFiles);
-      const exemplars = findGoldenExemplars([], allNodes);
-      return {
-        conventions: {
-          oopAndPatterns: fallback.oopAndPatterns,
-          errorHandling: fallback.errorHandling,
-          edgeCasesAndGuards: fallback.edgeCasesAndGuards,
-          namingAndTypes: fallback.namingAndTypes
-        },
-        exemplars
-      };
+  let profile;
+  if (generate) {
+    try {
+      const response = await generate(prompt, {
+        maxOutputTokens: 3000,
+        responseMimeType: "application/json", responseSchema: STYLE_PROFILE_SCHEMA
+      });
+      if (response.ok) profile = JSON.parse(response.text);
+    } catch {
+      // A provider error or quota limit falls back to deterministic analysis.
     }
-
-    const rawJsonText = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
-    const parsed = JSON.parse(rawJsonText);
-    const exemplars = findGoldenExemplars(parsed.recommendedExemplarSymbols || [], allNodes);
-
-    return {
-      conventions: {
-        oopAndPatterns: parsed.oopAndPatterns,
-        errorHandling: parsed.errorHandling,
-        edgeCasesAndGuards: parsed.edgeCasesAndGuards,
-        namingAndTypes: parsed.namingAndTypes
-      },
-      exemplars
-    };
-  } catch (err) {
-    console.error("[styleExtractor] Error during style extraction:", err.message);
-    const fallback = generateDeterministicFallback(configFacts, sampledFiles);
-    const exemplars = findGoldenExemplars([], allNodes);
-    return {
-      conventions: {
-        oopAndPatterns: fallback.oopAndPatterns,
-        errorHandling: fallback.errorHandling,
-        edgeCasesAndGuards: fallback.edgeCasesAndGuards,
-        namingAndTypes: fallback.namingAndTypes
-      },
-      exemplars
-    };
   }
+  profile ??= generateDeterministicFallback(configFacts, sampledFiles);
+  const { oopAndPatterns, errorHandling, edgeCasesAndGuards, namingAndTypes } = profile;
+  return {
+    conventions: { oopAndPatterns, errorHandling, edgeCasesAndGuards, namingAndTypes },
+    exemplars: findGoldenExemplars(profile.recommendedExemplarSymbols || [], allNodes)
+  };
 }
-
 function findGoldenExemplars(recommendedSymbols = [], allNodes = []) {
   const exemplars = [];
   const usedCodes = new Set();
