@@ -1,99 +1,204 @@
-# NinjaClaw
+# 🥷 NinjaClaw
 
-NinjaClaw is a local-first browser IDE starter with a React frontend and an Express/WebSocket backend.
+<p align="center">
+  <img alt="React 18" src="https://img.shields.io/badge/React-18-0A6477?style=for-the-badge&logo=react&logoColor=white">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white">
+  <img alt="JavaScript ES modules" src="https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black">
+  <img alt="Vite" src="https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white">
+  <img alt="Monaco Editor" src="https://img.shields.io/badge/Monaco%20Editor-005BA4?style=for-the-badge">
+  <img alt="Tailwind CSS 3" src="https://img.shields.io/badge/Tailwind%20CSS-3-0E7490?style=for-the-badge&logo=tailwindcss&logoColor=white">
+  <img alt="PostCSS and Autoprefixer" src="https://img.shields.io/badge/PostCSS%20%2F%20Autoprefixer-BC3021?style=for-the-badge&logo=postcss&logoColor=white">
+  <img alt="Framer Motion" src="https://img.shields.io/badge/Framer%20Motion-6D28D9?style=for-the-badge&logo=framer&logoColor=white">
+  <img alt="Lucide" src="https://img.shields.io/badge/Lucide-9F4232?style=for-the-badge&logo=lucide&logoColor=white">
+</p>
+<p align="center">
+  <img alt="Node.js 22" src="https://img.shields.io/badge/Node.js-22-3C873A?style=for-the-badge&logo=nodedotjs&logoColor=white">
+  <img alt="Express 5" src="https://img.shields.io/badge/Express-5-303846?style=for-the-badge&logo=express&logoColor=white">
+  <img alt="Socket.IO" src="https://img.shields.io/badge/Socket.IO-303846?style=for-the-badge&logo=socketdotio&logoColor=white">
+  <img alt="MongoDB" src="https://img.shields.io/badge/MongoDB-116438?style=for-the-badge&logo=mongodb&logoColor=white">
+  <img alt="Redis and ioredis" src="https://img.shields.io/badge/Redis%20%2F%20ioredis-A52A2A?style=for-the-badge&logo=redis&logoColor=white">
+  <img alt="BullMQ" src="https://img.shields.io/badge/BullMQ-A52A2A?style=for-the-badge">
+  <img alt="S3 and AWS SDK" src="https://img.shields.io/badge/S3%20%2F%20AWS%20SDK-376527?style=for-the-badge&logo=amazons3&logoColor=white">
+  <img alt="Gemini API" src="https://img.shields.io/badge/Gemini%20API-4356B1?style=for-the-badge&logo=googlegemini&logoColor=white">
+  <img alt="Tree-sitter and WebAssembly" src="https://img.shields.io/badge/Tree--sitter%20%2F%20WASM-6245A6?style=for-the-badge&logo=webassembly&logoColor=white">
+</p>
+<p align="center">
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-1766B3?style=for-the-badge&logo=docker&logoColor=white">
+  <img alt="Python 3" src="https://img.shields.io/badge/Python-3-306998?style=for-the-badge&logo=python&logoColor=white">
+  <img alt="OpenJDK 17" src="https://img.shields.io/badge/OpenJDK-17-B64717?style=for-the-badge&logo=openjdk&logoColor=white">
+  <img alt="C++17 and GCC" src="https://img.shields.io/badge/C%2B%2B17%20%2F%20GCC-24568C?style=for-the-badge&logo=cplusplus&logoColor=white">
+  <img alt="JWT and bcryptjs" src="https://img.shields.io/badge/JWT%20%2F%20bcryptjs-514074?style=for-the-badge">
+  <img alt="AES-256-GCM and SHA-256" src="https://img.shields.io/badge/AES--256--GCM%20%2F%20SHA--256-514074?style=for-the-badge">
+  <img alt="npm workspaces" src="https://img.shields.io/badge/npm%20Workspaces-CB3837?style=for-the-badge&logo=npm&logoColor=white">
+  <a href="https://github.com/omdapke01/NinjaClaw-backend/actions/workflows/ci.yml"><img alt="GitHub Actions CI" src="https://img.shields.io/badge/GitHub%20Actions-2058A7?style=for-the-badge&logo=githubactions&logoColor=white"></a>
+  <img alt="Vercel frontend demo" src="https://img.shields.io/badge/Vercel-Demo-303846?style=for-the-badge&logo=vercel&logoColor=white">
+</p>
+<p align="center">
+  <img alt="Node worker threads" src="https://img.shields.io/badge/Node%20Worker%20Threads-3C873A?style=for-the-badge">
+  <img alt="Node test runner" src="https://img.shields.io/badge/Node%20Test%20Runner-3C873A?style=for-the-badge">
+  <img alt="Helmet, CORS, and Express rate limiting" src="https://img.shields.io/badge/Helmet%20%2F%20CORS%20%2F%20Rate%20Limit-514074?style=for-the-badge">
+  <img alt="dotenv and UUID" src="https://img.shields.io/badge/dotenv%20%2F%20UUID-514074?style=for-the-badge">
+  <img alt="Concurrently" src="https://img.shields.io/badge/Concurrently-303846?style=for-the-badge">
+</p>
 
-## What runs now
+> A browser IDE for editing, running, and reviewing code with a team. NinjaClaw uses Tree-sitter to build project context, Gemini to propose changes, and separate Docker containers to verify diffs and run saved programs.
 
-- JWT-based register/login flow
-- Project creation and deletion
-- File explorer and file CRUD
-- Monaco editor with syntax highlighting
-- WebSocket project refresh events
-- Terminal and file execution for trusted local use
-- Gemini chat, project Style DNA, and AI diff review
-- Manual JavaScript and TypeScript diff verification with a local Docker image
+## Table of contents
 
-## Structure
+- [Overview and architecture](#overview-and-architecture)
+- [Technology details](#technology-details)
+- [Quick start](#quick-start)
+- [AI and workspace access](#ai-and-workspace-access)
+- [Diff review and verification](#diff-review-and-verification)
+- [Sandboxed runs](#sandboxed-runs)
+- [Durable runner mode](#durable-runner-mode)
+- [Testing and retrieval benchmark](#testing-and-retrieval-benchmark)
+- [Troubleshooting](#troubleshooting)
 
-- `frontend`: React + Vite + Monaco browser UI
-- `backend`: Express API, JWT auth, Socket.IO, and MongoDB project storage
+## Overview and architecture
 
-## Run locally
+| Feature | How it works |
+| --- | --- |
+| **Editor and projects** | Monaco edits project files stored in MongoDB. Socket.IO delivers project and indexing updates. |
+| **Repository-aware AI** | Node worker threads parse JavaScript, TypeScript, Python, Java, and C++ with Tree-sitter WASM. File hashes support incremental indexing. The AI prompt uses project-scoped dependencies, code examples, and redacted source. |
+| **Change review** | Gemini proposes Search/Replace diffs. Monaco previews the changes. AI apply operations check file revisions, and multi-file apply uses one MongoDB transaction. |
+| **Workspace controls** | Owners manage members and encrypted Gemini credentials. Editors can change files, use AI, and run programs. Viewers can read shared projects. AI requests have per-workspace limits, and important actions are recorded in an audit log. |
+| **Program execution** | The API reads a saved MongoDB snapshot and sends it to a dedicated runner. The runner starts an ephemeral Docker container and exposes output, input, and cancellation to the IDE. |
+| **Durable scheduling** | Optional Redis and BullMQ persist runner state and queue jobs. An S3 bucket holds versioned snapshots for retries. |
 
-1. Install dependencies:
-
-```powershell
-cd d:\Projects\NinjaClaw
-npm.cmd install
+```mermaid
+flowchart LR
+    UI["Browser IDE"] --> API["Express API and Socket.IO"]
+    API --> DB["MongoDB replica set"]
+    API --> AST["Tree-sitter workers"]
+    API --> AI["Gemini API"]
+    API --> CHECK["Docker diff verifier"]
+    API --> RUN["Runner service"]
+    RUN --> BOX["Isolated runtime containers"]
+    RUN -. durable mode .-> QUEUE["Redis and BullMQ"]
+    RUN -. durable mode .-> SNAP["S3 snapshots"]
 ```
 
-2. Start MongoDB, copy `backend/.env.example` to `backend/.env`, and set the local connection details. Configure a workspace Gemini key or use the local `GEMINI_API_KEY` fallback.
+| Directory | Responsibility |
+| --- | --- |
+| [`frontend/`](frontend/) | React IDE, editor, explorer, AI chat, workspace settings, and change review |
+| [`backend/intelligence/`](backend/intelligence/) | AST indexing, dependency graphs, prompt assembly, diff handling, and the retrieval benchmark |
+| [`backend/security/`](backend/security/) | Workspace roles, encrypted credential storage, AI budgets, and audit events |
+| [`backend/runner/`](backend/runner/) | Runner service, Docker runtime images, scheduling, and snapshot storage |
+| [`backend/verifier/`](backend/verifier/) | Separate Docker image for JavaScript syntax and TypeScript checks |
+| [`backend/test/`](backend/test/) | Node unit and integration tests |
 
-3. Start both apps:
+## Technology details
 
-```powershell
-npm.cmd run dev
+| Layer | Technologies |
+| --- | --- |
+| Browser | React and ReactDOM, TypeScript, Vite with its React plugin, Monaco Editor with its React wrapper, Tailwind CSS, PostCSS, Autoprefixer, Framer Motion, Lucide React, and Socket.IO Client |
+| API and security | Node.js, Express, Socket.IO, MongoDB Node driver, JWT via jsonwebtoken, bcryptjs, Helmet, CORS, express-rate-limit, dotenv, UUID, AES-256-GCM, and SHA-256 |
+| AI and execution | Gemini API, Web Tree-sitter, Tree-sitter WASM grammars, Node worker threads, Docker, Node.js, Python 3, OpenJDK 17, and GCC for C++17 |
+| Durable runner | Redis via ioredis, BullMQ, and S3-compatible object storage via the AWS SDK for JavaScript |
+| Development and delivery | npm workspaces, concurrently, TypeScript compiler, Node test runner, GitHub Actions, and Vercel frontend demo configuration |
+
+## Quick start
+
+Use Node.js 22 and npm. Use MongoDB in replica-set mode to enable **Run** and multi-file apply. Docker is required for isolated program execution and diff verification. The editor and file CRUD can start with MongoDB alone.
+
+Install workspace dependencies.
+
+```sh
+npm ci
 ```
 
-4. Open:
+If you use Docker for local MongoDB, start a loopback-only replica set.
 
-- Frontend: `http://localhost:5173`
-- Backend health: `http://localhost:4000/api/health`
+```sh
+docker run -d --name ninjaclaw-mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+docker exec ninjaclaw-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+```
 
-## Verify AI diffs
+Copy [`backend/.env.example`](backend/.env.example) to `backend/.env`. Set `MONGODB_URI=mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true` for that replica set and replace the example JWT secret. Remove the example Gemini key value if you plan to use a workspace key or start without AI.
 
-Build the trusted checker image locally:
+Start the backend and frontend in separate terminals. These commands work across shells with npm configured.
+
+```sh
+npm run dev --workspace backend
+npm run dev --workspace frontend
+```
+
+Open the [IDE](http://localhost:5173) and check the [API health endpoint](http://localhost:4000/api/health). Vite proxies `/api` and `/socket.io` to the backend during development.
+
+## AI and workspace access
+
+Each account owns a workspace. A collaborator shares the account ID shown in **Workspace settings**. The owner uses that ID to grant **Editor** or **Viewer** access.
+
+To store workspace Gemini keys, set `WORKSPACE_KEY_ENCRYPTION_KEY` on the API to a persistent secret with 64 hexadecimal characters. Owners can save, rotate, or remove their workspace key in **Workspace settings** and inspect recent audit events there. Audit records contain operational metadata and applied revisions.
+
+For local development, the API can also use `GEMINI_API_KEY`. In production, configure each workspace's Gemini key, a strong `JWT_SECRET`, and explicit browser origins in `CORS_ALLOWED_ORIGINS`. Use `GEMINI_MODEL`, `GEMINI_COMPLETION_MODEL`, and `GEMINI_MULTI_FILE_MODEL` to configure model routing.
+
+## Diff review and verification
+
+1. Save a file and ask Gemini for an edit.
+2. Select **Review Diff** to inspect the patch in Monaco.
+3. Select **Verify Diff** to check JavaScript syntax or TypeScript types. The result is **Passed**, **Failed**, or **Unavailable**.
+4. Select **Accept Changes** to apply the patch. A stale base revision requires a fresh proposal.
+
+For a multi-file proposal, use **Multi-file changes**, select two to five files, and review the resulting set. The server verifies selected files together and applies the selected set in one transaction. This requires a MongoDB replica set.
+
+To enable verification, build the checker image and set `DIFF_VERIFIER_IMAGE=ninjaclaw-verifier:local` in `backend/.env`.
 
 ```sh
 docker build -t ninjaclaw-verifier:local backend/verifier
 ```
 
-Set `DIFF_VERIFIER_IMAGE=ninjaclaw-verifier:local` in `backend/.env` and restart the backend. Open a saved JavaScript or TypeScript file, ask Gemini for an edit, then choose **Review Diff** and **Verify Diff**. The review shows whether the check passed, failed, or was unavailable. Accepting a diff is a separate action. A changed saved revision requires a fresh proposal.
+Verification takes a temporary snapshot of up to 4 MiB and 1,500 files. The container has no external network access and does not install project dependencies. A TypeScript project that depends on installed packages may report unresolved imports.
 
-The checker receives a temporary snapshot with a 4 MiB and 1,500-file limit. It runs without a network, project dependency installation, or host workspace mounts. TypeScript uses the nearest project configuration when present. Projects that depend on installed packages may report unresolved imports. Unconfigured or inaccessible Docker returns **Unavailable**.
+## Sandboxed runs
 
-`POST /api/ai/verify-diff` and `POST /api/ai/apply-diff` accept the authenticated `projectId`, `filePath`, `baseRevision`, and Search/Replace `patch`. The chat response supplies the target revision when the editor content matches a saved file.
-
-## Workspace access and model routing
-
-Each account owns one workspace. A collaborator can find their account ID in **Workspace settings** and share it with the workspace owner to receive access. Editors can edit workspace files and use AI. Viewers can read shared projects. Only the owner can manage members, the workspace Gemini key, and audit history.
-
-Enable encrypted credential storage by setting `WORKSPACE_KEY_ENCRYPTION_KEY` to a persistent 32-byte hexadecimal key supplied by your deployment secret store. Then save or rotate the Gemini credential in **Workspace settings**. Keep the encryption key available across restarts. Production requires a strong `JWT_SECRET`, an explicit list of browser origins for Socket.IO, and a Gemini key for each workspace using AI. The shared `GEMINI_API_KEY` fallback is for local development.
-
-`GEMINI_MODEL`, `GEMINI_COMPLETION_MODEL`, and `GEMINI_MULTI_FILE_MODEL` control routing. Workspace AI limits cover per-minute requests, estimated tokens, and active requests across server instances. The token budget reserves input bytes plus the output cap. It is a conservative application limit, separate from provider billing. Audit events include actor, operation, model, and applied file revisions. The audit store excludes credentials, prompts, diagnostics, and file contents.
-
-## Review multi-file changes
-
-Open **Multi-file changes** from the AI panel, select two to five saved files, and describe the change. Review the proposed edits in Monaco and choose which files to include. **Verify selected** checks that set in one temporary snapshot. **Apply selected** checks each file revision and writes the set and its audit event in one MongoDB transaction. Configure a MongoDB replica set and rebuild the verifier image for this flow.
-
-## Run saved programs in isolated containers
-
-On the runner host, build the JavaScript image. The optional toolchain image adds Python 3, Java 17, and C++17.
+Build the JavaScript runner image. The optional toolchain image adds the Python, Java, and C++ runtimes.
 
 ```sh
 docker build -t ninjaclaw-runner:local backend/runner/image
 docker build --target toolchains -t ninjaclaw-runner-toolchains:local backend/runner/image
 ```
 
-Set the same random `RUNNER_SERVICE_TOKEN` of at least 32 characters on the API and runner. Set `RUNNER_IMAGE=ninjaclaw-runner:local` for the runner and, if built, `RUNNER_TOOLCHAIN_IMAGE=ninjaclaw-runner-toolchains:local`. Run `npm run runner` in the repository root. It uses process environment or the root `.env` file and listens at `127.0.0.1:4100` by default. Set `RUNNER_SERVICE_URL=http://127.0.0.1:4100` in `backend/.env` and restart the API. For a remote runner, use an internal HTTPS endpoint with a trusted certificate. Keep Docker access on the runner host.
+Set the following for the API and runner. The runner reads its process environment or a root `.env` when you start it from the repository root.
 
-**Run** saves the current file and checks its revision before submitting a MongoDB snapshot. Use the console to see output, enter input, or stop an active program. The `run <file>` console command uses the same runner. Editors and owners can run saved files. Active sessions belong to the account that started them. A missing runner or toolchain returns an error. The API does not execute project code on its host.
+| Configuration | Location |
+| --- | --- |
+| `RUNNER_SERVICE_TOKEN` | Same random token of at least 32 characters on both services |
+| `RUNNER_SERVICE_URL=http://127.0.0.1:4100` | `backend/.env` for the API. Use internal HTTPS for a remote runner. |
+| `RUNNER_IMAGE=ninjaclaw-runner:local` | Runner environment |
+| `RUNNER_TOOLCHAIN_IMAGE=ninjaclaw-runner-toolchains:local` | Runner environment when the optional image is built |
 
-Each run has no external network access and uses an ephemeral workspace with limits on CPU, memory, processes, disk, output, and time. It receives saved source within the snapshot limit and excludes known secret files. Images do not install project dependencies. C++ builds the selected source file. Java uses the class named by the selected source file. The runner uses MongoDB snapshot reads, which require a replica set.
+Start the service with `npm run runner`. In the IDE, select **Run** or enter `run <file>` in the console. Use the console to view output, supply input, or stop a program. Sessions belong to the account that started them.
 
-Authenticated runner `/metrics` reports queue and startup time totals, completions, failures, cancellations, and timeouts.
+The container runs a saved snapshot with networking disabled and limits on CPU, memory, process count, disk, output, and time. C++ builds the selected source file. Java uses the class named by the selected source file.
 
-### Run across multiple runner instances
+## Durable runner mode
 
-Set both `RUNNER_REDIS_URL` and `RUNNER_SNAPSHOT_BUCKET` on the runner services to enable the BullMQ queue. Use the same Redis database across runners and enable Redis persistence. Use a private, version-enabled S3 bucket and the runner's AWS role or standard AWS credential configuration. For an S3-compatible provider, also set `RUNNER_S3_ENDPOINT`. Configure expiry for objects and noncurrent versions under `ninjaclaw-runs/`. Workers verify the snapshot digest and read the submitted object version on retry.
+Set both `RUNNER_REDIS_URL` and `RUNNER_SNAPSHOT_BUCKET` on runner services. Use a shared Redis database with persistence enabled and a private, version-enabled S3 bucket. Supply the runner's AWS role or standard AWS credentials. For S3-compatible storage, set `RUNNER_S3_ENDPOINT` and configure object and noncurrent-version expiry for `ninjaclaw-runs/`.
 
-At least one instance needs a Docker worker and the images for the languages you enable. Set `RUNNER_WORKER_ENABLED=false` on HTTP-only instances. Recent output and status live in Redis, so any runner API instance can serve polling and cancellation. Leave both Redis and S3 settings unset for single-instance local mode with ephemeral jobs.
+At least one instance must run a Docker worker. Set `RUNNER_WORKER_ENABLED=false` for HTTP-only instances. Workers verify the snapshot digest and read the submitted object version when retrying. Authenticated `/metrics` reports queue and startup time totals, completions, failures, cancellations, and timeouts. With both durable settings unset, the single runner keeps jobs and results in memory.
 
-### Measure retrieval before adding vector storage
+## Testing and retrieval benchmark
 
-Run `npm run benchmark:retrieval` after installing dependencies. It compares BM25 lexical ranking, lexical ranking with two-hop dependency expansion, dense-vector ranking, and rank fusion on nine labeled queries over NinjaClaw, Express, and BullMQ source. The default vector baseline learns term co-occurrence offline. The benchmark prints Recall@3 and MRR@3 without sending source to an external service. To compare model embeddings, run `npm run benchmark:retrieval -- embeddings.json` with a manifest keyed by corpus name, then by `files` and `queries`. Use the benchmark's relative file paths and exact query strings as keys and numeric vectors as values.
+```sh
+npm test --workspace backend
+npm run typecheck --workspace frontend
+npm run build --workspace frontend
+npm run benchmark:retrieval
+```
 
-The offline run improved NinjaClaw Recall@3 from 50% with lexical search to 67% with lexical plus graph. Adding the vector baseline produced the same 67% and reduced recall on the Express sample. This small benchmark supports keeping the existing retrieval stack while collecting a larger evaluation set with model embeddings. It does not enable vector storage or change the production prompt pipeline.
+[GitHub Actions](.github/workflows/ci.yml) exercises the Docker verifier, all four runner runtimes, MongoDB replica-set flows, and Redis worker recovery against a version-aware S3 test endpoint. Local backend tests skip service-dependent cases when their configuration is absent. Set `STAGE6_TEST_S3_ENDPOINT` to test against a real S3-compatible service.
 
-Run `npm test --workspace backend` and `npm run typecheck --workspace frontend` for local checks. CI exercises the Docker runner, Docker verifier, MongoDB replica set, and recovery through Redis and a version-aware S3 test endpoint. Set `STAGE6_TEST_S3_ENDPOINT` to exercise the recovery test against a real S3-compatible test service.
+The benchmark compares lexical, dependency-graph, offline vector, and fused rankings on nine labeled queries across NinjaClaw, Express, and BullMQ. In the NinjaClaw sample, lexical plus graph raised Recall@3 from **50%** to **67%**, and vector fusion also scored **67%**. This is a small offline evaluation. To compare model embeddings, pass a manifest with `npm run benchmark:retrieval -- embeddings.json`. Key it by corpus, then by `files` and `queries`, using relative file paths or exact query strings mapped to numeric vectors.
 
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Editor works, but **Run** returns a service error | Check the runner URL, shared token, Docker daemon, and MongoDB replica-set status. API health can succeed while the runner is unavailable. |
+| JavaScript runs, but Python, Java, or C++ fails at startup | Check that the toolchain image is built and that `RUNNER_TOOLCHAIN_IMAGE` is set on the runner service. |
+| **Verify Diff** reports **Unavailable** | Check `DIFF_VERIFIER_IMAGE` and Docker access on the API host. |
+| A run queues, then reports that the sandbox could not prepare the program | Check the project tree for a file and a folder at the same path. The editor can currently save this collision, and the runner cannot materialize it. |
+| AI returns a configuration or provider error | Check the workspace key or local fallback, allowed model, and workspace AI budget. |
+| A Vercel deployment opens the demo | The checked-in Vercel configuration builds the frontend. The public `vercel.app` hostname selects browser-only demo mode. A full deployment needs the API, runner, data services, and production routing for `/api` and `/socket.io`. |
