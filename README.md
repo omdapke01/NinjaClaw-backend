@@ -95,5 +95,5 @@ Run `npm run benchmark:retrieval` after installing dependencies. It compares BM2
 
 The offline run improved NinjaClaw Recall@3 from 50% with lexical search to 67% with lexical plus graph. Adding the vector baseline produced the same 67% and reduced recall on the Express sample. This small benchmark supports keeping the existing retrieval stack while collecting a larger evaluation set with model embeddings. It does not enable vector storage or change the production prompt pipeline.
 
-Run `npm test --workspace backend` and `npm run typecheck --workspace frontend` for local checks. CI exercises the Docker runner, Docker verifier, MongoDB replica set, and recovery through Redis and versioned object storage.
+Run `npm test --workspace backend` and `npm run typecheck --workspace frontend` for local checks. CI exercises the Docker runner, Docker verifier, MongoDB replica set, and recovery through Redis and a version-aware S3 test endpoint. Set `STAGE6_TEST_S3_ENDPOINT` to exercise the recovery test against a real S3-compatible test service.
 

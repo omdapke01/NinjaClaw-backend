@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import {
   CreateBucketCommand, DeleteBucketCommand, DeleteObjectsCommand, ListObjectVersionsCommand,
@@ -14,11 +15,48 @@ import { SnapshotStore } from "../runner/snapshotStore.js";
 import { runSnapshotId } from "../runner/snapshot.js";
 
 const redisUrl = process.env.STAGE6_TEST_REDIS_URL;
-const endpoint = process.env.STAGE6_TEST_S3_ENDPOINT;
+const externalEndpoint = process.env.STAGE6_TEST_S3_ENDPOINT;
+
+async function startS3Fixture() {
+  const objects = new Map();
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, "http://127.0.0.1");
+    const key = decodeURIComponent(url.pathname);
+    if (request.method === "PUT" && (url.searchParams.has("versioning") || key.split("/").length === 2)) {
+      for await (const _chunk of request) { /* consume bucket configuration */ }
+      return response.end();
+    }
+    if (request.method === "PUT") {
+      if (request.headers["if-none-match"] !== "*" || objects.has(key)) {
+        response.statusCode = 412;
+        return response.end();
+      }
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const version = randomUUID();
+      objects.set(key, { version, body: Buffer.concat(chunks) });
+      response.setHeader("x-amz-version-id", version);
+      return response.end();
+    }
+    const object = objects.get(key);
+    if (request.method !== "GET" || !object || url.searchParams.get("versionId") !== object.version) {
+      response.statusCode = 404;
+      return response.end();
+    }
+    response.setHeader("Content-Length", object.body.length);
+    response.setHeader("x-amz-version-id", object.version);
+    response.end(object.body);
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, endpoint: `http://127.0.0.1:${server.address().port}` };
+}
 
 test("durable runs survive an API restart and recover the exact version after worker loss", {
-  skip: !redisUrl || !endpoint, timeout: 45000
+  skip: !redisUrl, timeout: 45000
 }, async (t) => {
+  const fixtureStore = externalEndpoint ? null : await startS3Fixture();
+  const endpoint = externalEndpoint || fixtureStore.endpoint;
+  if (fixtureStore) t.after(() => new Promise((resolve) => fixtureStore.server.close(resolve)));
   const keyPrefix = `runner-test-${randomUUID()}`;
   const bucket = keyPrefix;
   const client = new S3Client({ endpoint, forcePathStyle: true, region: "us-east-1" });
@@ -49,11 +87,13 @@ test("durable runs survive an API restart and recover the exact version after wo
       await last.shutdown();
     }
     await Promise.allSettled(instances.map((instance) => instance.shutdown()));
-    const listing = await client.send(new ListObjectVersionsCommand({ Bucket: bucket }));
-    const objects = [...(listing.Versions ?? []), ...(listing.DeleteMarkers ?? [])]
-      .map(({ Key, VersionId }) => ({ Key, VersionId }));
-    if (objects.length) await client.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects } }));
-    await client.send(new DeleteBucketCommand({ Bucket: bucket }));
+    if (externalEndpoint) {
+      const listing = await client.send(new ListObjectVersionsCommand({ Bucket: bucket }));
+      const objects = [...(listing.Versions ?? []), ...(listing.DeleteMarkers ?? [])]
+        .map(({ Key, VersionId }) => ({ Key, VersionId }));
+      if (objects.length) await client.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects } }));
+      await client.send(new DeleteBucketCommand({ Bucket: bucket }));
+    }
     client.destroy();
   });
   await client.send(new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: "Enabled" } }));
@@ -91,7 +131,7 @@ test("durable runs survive an API restart and recover the exact version after wo
   `;
   child = spawn(process.execPath, ["--input-type=module", "-e", fixture], {
     cwd: fileURLToPath(new URL("../", import.meta.url)),
-    env: { ...process.env, RUNNER_TEST_PREFIX: keyPrefix },
+    env: { ...process.env, RUNNER_TEST_PREFIX: keyPrefix, STAGE6_TEST_S3_ENDPOINT: endpoint },
     stdio: ["ignore", "ignore", "pipe"]
   });
   let stderr = "";

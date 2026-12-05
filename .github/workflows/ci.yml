@@ -30,15 +30,12 @@ jobs:
             sleep 1
           done
           exit 1
-      - name: Start Redis and S3 test services
+      - name: Start Redis test service
         shell: bash
         run: |
           docker run -d --name ninjaclaw-ci-redis -p 127.0.0.1:6379:6379 redis:7-alpine redis-server --appendonly yes
-          s3_env=(-e MINIO_ROOT_USER=runner-test-access -e MINIO_ROOT_PASSWORD=runner-test-secret)
-          docker run -d --name ninjaclaw-ci-s3 -p 127.0.0.1:9000:9000 "${s3_env[@]}" quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
           for attempt in {1..30}; do
-            if docker exec ninjaclaw-ci-redis redis-cli ping | grep -qx PONG &&
-                curl -fsS http://127.0.0.1:9000/minio/health/ready >/dev/null; then exit 0; fi
+            if docker exec ninjaclaw-ci-redis redis-cli ping | grep -qx PONG; then exit 0; fi
             sleep 1
           done
           exit 1
@@ -49,7 +46,6 @@ jobs:
           STAGE6_TOOLCHAIN_IMAGE: ninjaclaw-runner-toolchains:ci
           STAGE4_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true
           STAGE6_TEST_REDIS_URL: redis://127.0.0.1:6379/9
-          STAGE6_TEST_S3_ENDPOINT: http://127.0.0.1:9000
           AWS_ACCESS_KEY_ID: runner-test-access
           AWS_SECRET_ACCESS_KEY: runner-test-secret
           AWS_REGION: us-east-1
